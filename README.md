@@ -21,7 +21,7 @@ The only thing changed from V2 to V3 is the ESP32 footprint. In my first two ver
 **My Reflection**
 This was my first project in which I made a PCB and I am exceptionally proud with the results. While there was much improvement from V1 to V2, there are still some issues I have come across when testing and using the Handheld Console. I have outlined some of the issues below:
 
-* The ESP32 sometimes struggles to boot. This issue is likely due to weak battery connections and loosely attached power system on the back. On the back of the PCB, the battery, the buck boost converter, and the charging module are taped to the PCB. The PCB was not designed with this power system in mind. (In a similar fashion, the speaker is also taped to the back).
+* The ESP32 sometimes struggles to boot. This issue is likely due to weak battery connections and loosely attached power system on the back. On the back of the PCB, the battery, the buck boost converter, and the charging module are taped to the PCB. The PCB was not designed with this power system in mind nor was the selected converter chosen for efficiency or reliability. (In a similar fashion, the speaker is also taped to the back).
 
 * I have not made a 3d printed case for this project. This is largely because of the irregular shape of the components mounted on the PCB. Large capacitors (among other components) poke through where the case would be. Again, the PCB was not designed specifically to work with a 3d printed case. These are all considerations that should be made earlier on in the process before ordering the PCB to ensure that both parts of the equation fit together.
 
