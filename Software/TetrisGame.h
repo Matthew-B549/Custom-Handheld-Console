@@ -2,656 +2,384 @@
 #include <Arduino.h>
 #include "ButtonDefinitions.h"
 #include "HighScoreManager.h"
-#include "SoundManager.h"        // Added SoundManager Integration
+#include "SoundManager.h"
+
+extern TFT_eSPI menuTft;
 
 namespace TetrisGame {
-const int sdChipSelect = 5;
-bool launcherExit = false;
-bool shouldExitToLauncher() {
-  return launcherExit;
-}
-const int dacPin = 25;
 
-// TFT LCD Setup
-TFT_eSPI tft = TFT_eSPI();
-const uint16_t backgroundColor = TFT_BLACK;
-const int screenCenterX = 120;
-const int screenCenterY = 160;
-const int maxX = 239;
-const int maxY = 319;
+inline bool launcherExit = false;
+inline bool shouldExitToLauncher() { return launcherExit; }
 
-// Tetris Board
-const int boardCols = 10;
-const int boardRows = 20;
-const int pieceSize = 4;
-const int cellSize = 13;
-const int boardX = 8;
-const int boardY = 28;
-const int sidePanelX = 150;
+// Portrait mode: 240x320 (setRotation(2))
+inline const int MAX_X = 239;
+inline const int MAX_Y = 319;
+inline const int BOARD_COLS = 10;
+inline const int BOARD_ROWS = 20;
+inline const int PIECE_SIZE = 4;
+inline const int CELL_SIZE = 14;
+inline const int BOARD_X = 8;
+inline const int BOARD_Y = 24;
+inline const int SIDE_X = 156;
 
-uint16_t board[boardRows][boardCols];
-const uint16_t emptyCell = TFT_BLACK;
+inline uint16_t board[BOARD_ROWS][BOARD_COLS];
+inline const uint16_t EMPTY_CELL = TFT_BLACK;
 
-// State Engine Variables
-bool onStartScreen = true;
-bool inGame = false;
-bool gameOver = false;
-bool gamePaused = false;
-bool boardNeedsRedraw = true;
-bool pauseScreenDrawn = false;
-bool endScreenShown = false;
-bool quitConfirm = false;
-bool resumeCountdownActive = false;
-int resumeCountdownValue = 0;
-unsigned long resumeCountdownLastMs = 0;
-bool resumeCountdownBoxDrawn = false;
+inline const uint16_t PIECE_COLORS[7] = {
+  TFT_CYAN, TFT_BLUE, TFT_ORANGE, TFT_YELLOW, TFT_GREEN, TFT_MAGENTA, TFT_RED
+};
 
-// Time & Modern Mechanic Configurations
-unsigned long globalDebounceTime = 0;
-unsigned long lastFallTime = 0;
-unsigned long lastSoftDropTime = 0;
-unsigned long lockTimer = 0;
-const unsigned long debounceDelayMs = 180;
-const unsigned long softDropRepeatMs = 85;
-const unsigned long startFallDelayMs = 700;
-const unsigned long minFallDelayMs = 95;
-const unsigned long lockDelayMs = 500;
-unsigned long fallDelayMs = startFallDelayMs;
-
-bool isLocking = false;
-bool hasHeldThisTurn = false;
-int heldPieceType = -1;
-
-int score = 0;
-int clearedLines = 0;
-int level = 1;
-
-int bag[7];
-int bagIndex = 7;
+inline const uint16_t PIECE_MASKS[7] = {
+  0x0F00, // I
+  0x8E00, // J
+  0x2E00, // L
+  0x6600, // O
+  0x6C00, // S
+  0x4E00, // T
+  0xC600  // Z
+};
 
 struct Tetromino {
-  int type;
-  int rotation;
-  int col;
-  int row;
+  int type, rotation, col, row;
 };
 
-Tetromino currentPiece;
-Tetromino nextPiece;
+inline Tetromino currentPiece;
+inline Tetromino nextPiece;
+inline int heldPieceType = -1;
+inline bool hasHeldThisTurn = false;
+inline int bag[7];
+inline int bagIndex = 7;
 
-const uint16_t pieceColors[7] = {
-  TFT_CYAN,
-  TFT_BLUE,
-  TFT_ORANGE,
-  TFT_YELLOW,
-  TFT_GREEN,
-  TFT_MAGENTA,
-  TFT_RED
-};
+// ===================== STATE =====================
+inline bool onStartScreen = true;
+inline bool gameOver = false;
+inline bool gamePaused = false;
+inline bool quitConfirm = false;
+inline bool boardNeedsRedraw = true;
+inline bool pauseScreenDrawn = false;
+inline bool endScreenShown = false;
+inline bool resumeCountdownActive = false;
+inline int resumeCountdownVal = 0;
+inline unsigned long resumeCountdownMs = 0;
+inline bool resumeBoxDrawn = false;
 
-const uint16_t pieceMasks[7] = {
-  0x0F00,  // I
-  0x8E00,  // J
-  0x2E00,  // L
-  0x6600,  // O
-  0x6C00,  // S
-  0x4E00,  // T
-  0xC600   // Z
-};
+inline bool isLocking = false;
+inline unsigned long lockTimer = 0;
+inline unsigned long lastFallMs = 0;
+inline unsigned long lastSoftDropMs = 0;
+inline unsigned long lastDebounceMs = 0;
+inline unsigned long fallDelayMs = 680;
+inline const unsigned long LOCK_DELAY_MS = 480;
+inline const unsigned long DEBOUNCE_MS = 140;
 
-// Function Declarations
-void scanButtons();
-bool buttonTapped(buttonName button);
-bool pieceCell(int type, int rotation, int x, int y);
-bool pieceCollides(Tetromino piece);
-void fillBag();
-int getNextBagPiece();
-void holdPiece();
-void drawStartScreen();
-void drawBoardFrame();
-void drawBoard();
-void drawCell(int col, int row, uint16_t color);
-void drawPiece(Tetromino piece, uint16_t color);
-void drawGhostPiece();
-void clearGhostPiece();
-Tetromino getGhostPosition();
-void drawSidePanel();
-void drawPauseOverlay();
-void drawResumeCountdown();
-void startResumeCountdown();
-bool updateResumeCountdown();
-void drawQuitOverlay();
-void cancelQuitOverlay();
-void displayGameOver();
-void returnToMenu();
-void resetGame();
-void spawnPiece();
-bool movePiece(int deltaCol, int deltaRow, int deltaRotation);
-void hardDropPiece();
-void softDropPiece();
-void lockPiece();
-int clearFullLines();
-void updateScore(int lineCount);
-void processGameInput();
-void processGravity();
+// Smooth horizontal DAS/ARR
+inline int horizHeldDir = 0;
+inline unsigned long horizHoldStartMs = 0;
+inline unsigned long horizLastRepMs = 0;
 
-void setupGame() {
-  tft.init();
-  tft.setRotation(2);
-  tft.fillScreen(backgroundColor);
-  randomSeed(esp_random());
+inline int score = 0;
+inline unsigned long bestScore = 0;
+inline int clearedLines = 0;
+inline int level = 1;
 
-  for (int i = 0; i < buttonCount; i++) {
-    pinMode(buttons[i].pin, INPUT_PULLUP);
-  }
+// ===================== INPUT =====================
+inline void scanButtons() {
+  for (int i = 0; i < buttonCount; i++) buttons[i].pressed = !digitalRead(buttons[i].pin);
+}
+inline bool tapped(buttonName b) { return buttons[b].pressed && !buttons[b].lastPressed; }
+inline void updateButtons() {
+  for (int i = 0; i < buttonCount; i++) buttons[i].lastPressed = buttons[i].pressed;
 }
 
-void loopGame() {
-  scanButtons();
-
-  if (quitConfirm) {
-    if (buttonTapped(B) && (millis() - globalDebounceTime > debounceDelayMs)) {
-      globalDebounceTime = millis();
-      SoundManager::play(SoundManager::SOUND_MENU_BACK);
-      cancelQuitOverlay();
-    }
-    if (buttonTapped(Enter) && (millis() - globalDebounceTime > debounceDelayMs)) {
-      globalDebounceTime = millis();
-      SoundManager::play(SoundManager::SOUND_MENU_SELECT);
-      returnToMenu();
-    }
-    for (int i = 0; i < buttonCount; i++) buttons[i].lastPressed = buttons[i].pressed;
-    delay(10);
-    return;
-  }
-
-  if (buttonTapped(B) && (millis() - globalDebounceTime > debounceDelayMs)) {
-    globalDebounceTime = millis();
-    quitConfirm = true;
-    SoundManager::play(SoundManager::SOUND_MENU_MOVE);
-    drawQuitOverlay();
-    for (int i = 0; i < buttonCount; i++) buttons[i].lastPressed = buttons[i].pressed;
-    delay(10);
-    return;
-  }
-
-  if (onStartScreen) {
-    if (boardNeedsRedraw) {
-      drawStartScreen();
-      boardNeedsRedraw = false;
-    }
-
-    if ((buttonTapped(Start) || buttonTapped(Enter)) && (millis() - globalDebounceTime > debounceDelayMs)) {
-      globalDebounceTime = millis();
-      SoundManager::play(SoundManager::SOUND_MENU_SELECT);
-      onStartScreen = false;
-      inGame = true;
-      resetGame();
-    }
-
-    for (int i = 0; i < buttonCount; i++) buttons[i].lastPressed = buttons[i].pressed;
-    delay(10);
-    return;
-  }
-
-  if (gameOver) {
-    if (!endScreenShown) {
-      displayGameOver();
-      endScreenShown = true;
-    }
-
-    if ((buttonTapped(Start) || buttonTapped(Enter)) && (millis() - globalDebounceTime > debounceDelayMs)) {
-      globalDebounceTime = millis();
-      SoundManager::play(SoundManager::SOUND_MENU_SELECT);
-      resetGame();
-    }
-
-    for (int i = 0; i < buttonCount; i++) buttons[i].lastPressed = buttons[i].pressed;
-    delay(10);
-    return;
-  }
-
-  if (buttonTapped(A) && (millis() - globalDebounceTime > debounceDelayMs)) {
-    globalDebounceTime = millis();
-    gamePaused = !gamePaused;
-    if (!gamePaused) {
-      pauseScreenDrawn = false;
-      startResumeCountdown();
-    } else {
-      SoundManager::play(SoundManager::SOUND_MENU_BACK);
-    }
-  }
-
-  if (resumeCountdownActive) {
-    if (updateResumeCountdown()) {
-      for (int i = 0; i < buttonCount; i++) buttons[i].lastPressed = buttons[i].pressed;
-      delay(10);
-      return;
-    }
-  }
-
-  if (gamePaused) {
-    if (!pauseScreenDrawn) drawPauseOverlay();
-    for (int i = 0; i < buttonCount; i++) buttons[i].lastPressed = buttons[i].pressed;
-    delay(10);
-    return;
-  }
-
-  if (boardNeedsRedraw) {
-    tft.fillScreen(backgroundColor);
-    drawBoardFrame();
-    drawBoard();
-    drawSidePanel();
-    drawGhostPiece();
-    drawPiece(currentPiece, pieceColors[currentPiece.type]);
-    boardNeedsRedraw = false;
-  }
-
-  processGameInput();
-  processGravity();
-
-  for (int i = 0; i < buttonCount; i++) {
-    buttons[i].lastPressed = buttons[i].pressed;
-  }
-  delay(10);
+// ===================== 7-BAG & GEOMETRY =====================
+inline void loadBestScore() {
+  unsigned long scores[HighScoreManager::MAX_SCORES];
+  int cnt = HighScoreManager::loadScores("tetris", scores);
+  bestScore = (cnt > 0) ? scores[0] : 0;
 }
 
-void scanButtons() {
-  for (int i = 0; i < buttonCount; i++) {
-    buttons[i].pressed = !digitalRead(buttons[i].pin);
-  }
-}
-
-bool buttonTapped(buttonName button) {
-  return buttons[button].pressed && !buttons[button].lastPressed;
-}
-
-// 7-Bag Randomizer System Implementation
-void fillBag() {
+inline void fillBag() {
   for (int i = 0; i < 7; i++) bag[i] = i;
   for (int i = 6; i > 0; i--) {
     int j = random(0, i + 1);
-    int temp = bag[i];
-    bag[i] = bag[j];
-    bag[j] = temp;
+    int t = bag[i]; bag[i] = bag[j]; bag[j] = t;
   }
   bagIndex = 0;
 }
 
-int getNextBagPiece() {
+inline int nextBagPiece() {
   if (bagIndex >= 7) fillBag();
   return bag[bagIndex++];
 }
 
-bool pieceCell(int type, int rotation, int x, int y) {
-  int rotatedX = x;
-  int rotatedY = y;
-
-  switch (rotation % 4) {
-    case 1:
-      rotatedX = y;
-      rotatedY = pieceSize - 1 - x;
-      break;
-    case 2:
-      rotatedX = pieceSize - 1 - x;
-      rotatedY = pieceSize - 1 - y;
-      break;
-    case 3:
-      rotatedX = pieceSize - 1 - y;
-      rotatedY = x;
-      break;
+inline bool pieceCell(int type, int rot, int x, int y) {
+  int rx = x, ry = y;
+  switch (rot & 3) {
+    case 1: rx = y; ry = 3 - x; break;
+    case 2: rx = 3 - x; ry = 3 - y; break;
+    case 3: rx = 3 - y; ry = x; break;
   }
-
-  return (pieceMasks[type] & (0x8000 >> (rotatedY * pieceSize + rotatedX))) != 0;
+  return (PIECE_MASKS[type] & (0x8000 >> (ry * 4 + rx))) != 0;
 }
 
-bool pieceCollides(Tetromino piece) {
-  for (int y = 0; y < pieceSize; y++) {
-    for (int x = 0; x < pieceSize; x++) {
-      if (!pieceCell(piece.type, piece.rotation, x, y)) continue;
-
-      int boardCol = piece.col + x;
-      int boardRow = piece.row + y;
-
-      if (boardCol < 0 || boardCol >= boardCols || boardRow >= boardRows) return true;
-      if (boardRow >= 0 && board[boardRow][boardCol] != emptyCell) return true;
+inline bool pieceCollides(const Tetromino& p) {
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 4; x++) {
+      if (!pieceCell(p.type, p.rotation, x, y)) continue;
+      int bc = p.col + x;
+      int br = p.row + y;
+      if (bc < 0 || bc >= BOARD_COLS || br >= BOARD_ROWS) return true;
+      if (br >= 0 && board[br][bc] != EMPTY_CELL) return true;
     }
   }
   return false;
 }
 
-void drawStartScreen() {
-  tft.fillScreen(backgroundColor);
-  tft.setTextColor(TFT_CYAN, backgroundColor);
-  tft.setTextSize(3);
-  tft.setCursor(44, 44);
-  tft.print("TETRIS");
-
-  tft.drawFastHLine(24, 82, 192, TFT_WHITE);
-
-  tft.setTextColor(TFT_WHITE, backgroundColor);
-  tft.setTextSize(1);
-  tft.setCursor(34, 110);
-  tft.print("LEFT/RIGHT: Move");
-  tft.setCursor(34, 128);
-  tft.print("UP: Rotate");
-  tft.setCursor(34, 146);
-  tft.print("DOWN: Soft drop");
-  tft.setCursor(34, 164);
-  tft.print("ENTER: Hard drop");
-  tft.setCursor(34, 182);
-  tft.print("START: Hold piece");
-  tft.setCursor(34, 200);
-  tft.print("A: Pause game");
-  tft.setCursor(34, 218);
-  tft.print("B: Quit prompt");
-
-  tft.setTextColor(TFT_YELLOW, backgroundColor);
-  tft.setTextSize(2);
-  tft.setCursor(32, 260);
-  tft.print("START TO PLAY");
+inline Tetromino getGhostPiece() {
+  Tetromino g = currentPiece;
+  while (!pieceCollides(g)) g.row++;
+  g.row--;
+  return g;
 }
 
-void drawBoardFrame() {
-  tft.drawRect(boardX - 2, boardY - 2, boardCols * cellSize + 4, boardRows * cellSize + 4, TFT_WHITE);
+// ===================== DRAWING =====================
+inline void drawCell(int col, int row, uint16_t color) {
+  int x = BOARD_X + col * CELL_SIZE;
+  int y = BOARD_Y + row * CELL_SIZE;
+  if (color == EMPTY_CELL) {
+    menuTft.fillRect(x, y, CELL_SIZE, CELL_SIZE, TFT_BLACK);
+    menuTft.drawRect(x, y, CELL_SIZE, CELL_SIZE, 0x18E3);
+  } else {
+    menuTft.fillRect(x + 1, y + 1, CELL_SIZE - 2, CELL_SIZE - 2, color);
+    menuTft.drawFastHLine(x + 1, y + 1, CELL_SIZE - 2, TFT_WHITE);
+    menuTft.drawFastVLine(x + 1, y + 1, CELL_SIZE - 2, TFT_WHITE);
+    menuTft.drawRect(x, y, CELL_SIZE, CELL_SIZE, TFT_BLACK);
+  }
 }
 
-void drawBoard() {
-  for (int row = 0; row < boardRows; row++) {
-    for (int col = 0; col < boardCols; col++) {
-      drawCell(col, row, board[row][col]);
+inline void drawPiece(const Tetromino& p, uint16_t color) {
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 4; x++) {
+      if (!pieceCell(p.type, p.rotation, x, y)) continue;
+      int bc = p.col + x, br = p.row + y;
+      if (br >= 0 && br < BOARD_ROWS && bc >= 0 && bc < BOARD_COLS) drawCell(bc, br, color);
     }
   }
 }
 
-void drawCell(int col, int row, uint16_t color) {
-  int x = boardX + col * cellSize;
-  int y = boardY + row * cellSize;
-  tft.fillRect(x + 1, y + 1, cellSize - 2, cellSize - 2, color);
-  tft.drawRect(x, y, cellSize, cellSize, TFT_DARKGREY);
-}
-
-void drawPiece(Tetromino piece, uint16_t color) {
-  for (int y = 0; y < pieceSize; y++) {
-    for (int x = 0; x < pieceSize; x++) {
-      if (!pieceCell(piece.type, piece.rotation, x, y)) continue;
-
-      int boardCol = piece.col + x;
-      int boardRow = piece.row + y;
-      if (boardRow >= 0 && boardRow < boardRows && boardCol >= 0 && boardCol < boardCols) {
-        drawCell(boardCol, boardRow, color);
+inline void drawGhost(bool erase) {
+  Tetromino g = getGhostPiece();
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 4; x++) {
+      if (!pieceCell(g.type, g.rotation, x, y)) continue;
+      int bc = g.col + x, br = g.row + y;
+      if (br >= 0 && br < BOARD_ROWS && bc >= 0 && bc < BOARD_COLS) {
+        if (erase) {
+          drawCell(bc, br, board[br][bc]);
+        } else if (board[br][bc] == EMPTY_CELL) {
+          int px = BOARD_X + bc * CELL_SIZE;
+          int py = BOARD_Y + br * CELL_SIZE;
+          menuTft.drawRect(px + 1, py + 1, CELL_SIZE - 2, CELL_SIZE - 2, PIECE_COLORS[g.type]);
+        }
       }
     }
   }
 }
 
-Tetromino getGhostPosition() {
-  Tetromino ghost = currentPiece;
-  while (!pieceCollides(ghost)) {
-    ghost.row++;
+inline void drawBoardAll() {
+  menuTft.drawRect(BOARD_X - 2, BOARD_Y - 2, BOARD_COLS * CELL_SIZE + 4, BOARD_ROWS * CELL_SIZE + 4, TFT_WHITE);
+  for (int r = 0; r < BOARD_ROWS; r++) {
+    for (int c = 0; c < BOARD_COLS; c++) {
+      drawCell(c, r, board[r][c]);
+    }
   }
-  ghost.row--;  // Step back to the last valid placement
-  return ghost;
 }
 
-void drawGhostPiece() {
-  Tetromino ghost = getGhostPosition();
-  for (int y = 0; y < pieceSize; y++) {
-    for (int x = 0; x < pieceSize; x++) {
-      if (!pieceCell(ghost.type, ghost.rotation, x, y)) continue;
-
-      int boardCol = ghost.col + x;
-      int boardRow = ghost.row + y;
-      if (boardRow >= 0 && boardRow < boardRows && boardCol >= 0 && boardCol < boardCols) {
-        int px = boardX + boardCol * cellSize;
-        int py = boardY + boardRow * cellSize;
-        tft.drawRect(px, py, cellSize, cellSize, pieceColors[ghost.type]);
+inline void drawMiniPiece(int px, int py, int type) {
+  menuTft.fillRect(px, py, 44, 44, 0x0841);
+  menuTft.drawRect(px, py, 44, 44, TFT_DARKGREY);
+  if (type < 0) return;
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 4; x++) {
+      if (pieceCell(type, 0, x, y)) {
+        menuTft.fillRect(px + 3 + x * 9, py + 3 + y * 9, 8, 8, PIECE_COLORS[type]);
       }
     }
   }
 }
 
-void clearGhostPiece() {
-  Tetromino ghost = getGhostPosition();
-  for (int y = 0; y < pieceSize; y++) {
-    for (int x = 0; x < pieceSize; x++) {
-      if (!pieceCell(ghost.type, ghost.rotation, x, y)) continue;
+inline void drawSidePanel() {
+  menuTft.fillRect(SIDE_X, 0, MAX_X - SIDE_X + 1, MAX_Y + 1, TFT_BLACK);
+  menuTft.setTextSize(1);
+  menuTft.setTextColor(TFT_CYAN, TFT_BLACK);
 
-      int boardCol = ghost.col + x;
-      int boardRow = ghost.row + y;
-      if (boardRow >= 0 && boardRow < boardRows && boardCol >= 0 && boardCol < boardCols) {
-        int px = boardX + boardCol * cellSize;
-        int py = boardY + boardRow * cellSize;
-        tft.fillRect(px + 1, py + 1, cellSize - 2, cellSize - 2, backgroundColor);
-        tft.drawRect(px, py, cellSize, cellSize, TFT_DARKGREY);
-      }
-    }
-  }
+  menuTft.setCursor(SIDE_X + 2, 12);
+  menuTft.print("HOLD (A)");
+  drawMiniPiece(SIDE_X + 2, 24, heldPieceType);
+
+  menuTft.setCursor(SIDE_X + 2, 78);
+  menuTft.print("NEXT");
+  drawMiniPiece(SIDE_X + 2, 90, nextPiece.type);
+
+  menuTft.setCursor(SIDE_X + 2, 148);
+  menuTft.print("SCORE");
+  menuTft.setTextColor(TFT_YELLOW, TFT_BLACK);
+  menuTft.setCursor(SIDE_X + 2, 160);
+  menuTft.print(score);
+
+  menuTft.setTextColor(TFT_CYAN, TFT_BLACK);
+  menuTft.setCursor(SIDE_X + 2, 182);
+  menuTft.print("BEST");
+  menuTft.setTextColor(TFT_WHITE, TFT_BLACK);
+  menuTft.setCursor(SIDE_X + 2, 194);
+  menuTft.print(bestScore);
+
+  menuTft.setTextColor(TFT_CYAN, TFT_BLACK);
+  menuTft.setCursor(SIDE_X + 2, 216);
+  menuTft.print("LINES");
+  menuTft.setTextColor(TFT_WHITE, TFT_BLACK);
+  menuTft.setCursor(SIDE_X + 2, 228);
+  menuTft.print(clearedLines);
+
+  menuTft.setTextColor(TFT_CYAN, TFT_BLACK);
+  menuTft.setCursor(SIDE_X + 2, 250);
+  menuTft.print("LEVEL");
+  menuTft.setTextColor(TFT_GREEN, TFT_BLACK);
+  menuTft.setCursor(SIDE_X + 2, 262);
+  menuTft.print(level);
+
+  menuTft.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  menuTft.setCursor(SIDE_X + 2, 290);
+  menuTft.print("ST:Pause");
+  menuTft.setCursor(SIDE_X + 2, 302);
+  menuTft.print("B:Quit");
 }
 
-void drawSidePanel() {
-  // Wipe whole side panel space for clean redraws 
-  tft.fillRect(sidePanelX, 0, maxX - sidePanelX + 1, maxY + 1, backgroundColor);
+inline void drawStartScreen() {
+  menuTft.fillScreen(TFT_BLACK);
+  menuTft.drawRect(8, 8, MAX_X - 15, MAX_Y - 15, TFT_CYAN);
 
-  tft.setTextSize(1);
-  tft.setTextColor(TFT_WHITE, backgroundColor);
+  menuTft.setTextColor(TFT_CYAN, TFT_BLACK);
+  menuTft.setTextSize(3);
+  menuTft.setCursor(62, 36);
+  menuTft.print("TETRIS");
+  menuTft.drawFastHLine(24, 72, 192, TFT_DARKGREY);
 
-  int previewCell = 10;
-  int px, py;
+  menuTft.setTextColor(TFT_WHITE, TFT_BLACK);
+  menuTft.setTextSize(1);
+  menuTft.setCursor(28, 96);  menuTft.print("LEFT/RIGHT : Move");
+  menuTft.setCursor(28, 116); menuTft.print("UP         : Rotate");
+  menuTft.setCursor(28, 136); menuTft.print("DOWN       : Soft Drop");
+  menuTft.setCursor(28, 156); menuTft.print("ENTER      : Hard Drop");
+  menuTft.setCursor(28, 176); menuTft.print("A          : Hold Piece");
+  menuTft.setCursor(28, 196); menuTft.print("START      : Pause");
+  menuTft.setCursor(28, 216); menuTft.print("B          : Quit");
 
-  // Render HOLD Queue
-  tft.setCursor(sidePanelX, 10);
-  tft.print("HOLD");
-  px = sidePanelX + 2;
-  py = 24;
-  if (heldPieceType != -1) {
-    for (int y = 0; y < pieceSize; y++) {
-      for (int x = 0; x < pieceSize; x++) {
-        uint16_t color = pieceCell(heldPieceType, 0, x, y) ? pieceColors[heldPieceType] : backgroundColor;
-        tft.fillRect(px + x * previewCell + 1, py + y * previewCell + 1, previewCell - 2, previewCell - 2, color);
-      }
-    }
-  }
-
-  // Render NEXT Queue
-  tft.setCursor(sidePanelX, 74);
-  tft.print("NEXT");
-  px = sidePanelX + 2;
-  py = 88;
-  for (int y = 0; y < pieceSize; y++) {
-    for (int x = 0; x < pieceSize; x++) {
-      uint16_t color = pieceCell(nextPiece.type, 0, x, y) ? pieceColors[nextPiece.type] : backgroundColor;
-      tft.fillRect(px + x * previewCell + 1, py + y * previewCell + 1, previewCell - 2, previewCell - 2, color);
-    }
-  }
-
-  // Stats Breakdown
-  tft.setCursor(sidePanelX, 140);
-  tft.print("SCORE");
-  tft.setCursor(sidePanelX, 154);
-  tft.print(score);
-
-  tft.setCursor(sidePanelX, 184);
-  tft.print("LINES");
-  tft.setCursor(sidePanelX, 198);
-  tft.print(clearedLines);
-
-  tft.setCursor(sidePanelX, 228);
-  tft.print("LEVEL");
-  tft.setCursor(sidePanelX, 242);
-  tft.print(level);
+  menuTft.setTextColor(TFT_YELLOW, TFT_BLACK);
+  menuTft.setTextSize(2);
+  menuTft.setCursor(38, 260);
+  menuTft.print("PRESS START");
 }
 
-void drawPauseOverlay() {
-  int boxW = 170;
-  int boxH = 78;
-  int boxX = (maxX + 1 - boxW) / 2;
-  int boxY = (maxY + 1 - boxH) / 2;
-
-  tft.fillRect(boxX, boxY, boxW, boxH, TFT_DARKGREY);
-  tft.drawRect(boxX, boxY, boxW, boxH, TFT_WHITE);
-  tft.drawRect(boxX + 2, boxY + 2, boxW - 4, boxH - 4, TFT_BLACK);
-
-  tft.setTextColor(TFT_YELLOW, TFT_DARKGREY);
-  tft.setTextSize(2);
-  tft.setCursor(boxX + 48, boxY + 18);
-  tft.print("PAUSED");
-
-  tft.setTextColor(TFT_WHITE, TFT_DARKGREY);
-  tft.setTextSize(1);
-  tft.setCursor(boxX + 35, boxY + 52);
-  tft.print("Press A to Resume");
+inline void drawPauseOverlay() {
+  int x = 35, y = 120, w = 170, h = 76;
+  menuTft.fillRect(x, y, w, h, TFT_BLACK);
+  menuTft.drawRect(x, y, w, h, TFT_WHITE);
+  menuTft.setTextColor(TFT_YELLOW, TFT_BLACK);
+  menuTft.setTextSize(2);
+  menuTft.setCursor(x + 48, y + 16);
+  menuTft.print("PAUSED");
+  menuTft.setTextColor(TFT_WHITE, TFT_BLACK);
+  menuTft.setTextSize(1);
+  menuTft.setCursor(x + 36, y + 50);
+  menuTft.print("START to Resume");
   pauseScreenDrawn = true;
 }
 
-void drawResumeCountdown() {
-  int boxW = 132;
-  int boxH = 96;
-  int boxX = (maxX + 1 - boxW) / 2;
-  int boxY = (maxY + 1 - boxH) / 2;
+inline void drawQuitOverlay() {
+  int x = 22, y = 114, w = 196, h = 88;
+  menuTft.fillRect(x, y, w, h, TFT_BLACK);
+  menuTft.drawRect(x, y, w, h, TFT_YELLOW);
+  menuTft.setTextColor(TFT_YELLOW, TFT_BLACK);
+  menuTft.setTextSize(2);
+  menuTft.setCursor(x + 42, y + 18);
+  menuTft.print("QUIT GAME?");
+  menuTft.setTextColor(TFT_WHITE, TFT_BLACK);
+  menuTft.setTextSize(1);
+  menuTft.setCursor(x + 28, y + 54);
+  menuTft.print("ENTER: Quit   B: Cancel");
+}
 
-  if (!resumeCountdownBoxDrawn) {
-    tft.fillRect(boxX, boxY, boxW, boxH, TFT_BLACK);
-    tft.drawRect(boxX, boxY, boxW, boxH, TFT_WHITE);
-    tft.setTextColor(TFT_YELLOW, TFT_BLACK);
-    tft.setTextSize(2);
-    tft.setCursor(boxX + 24, boxY + 12);
-    tft.print("RESUME");
-    tft.setTextColor(TFT_WHITE, TFT_BLACK);
-    tft.setTextSize(1);
-    tft.setCursor(boxX + 28, boxY + 74);
-    tft.print("A to resume");
-    resumeCountdownBoxDrawn = true;
+inline void drawResumeCountdown() {
+  int x = 54, y = 112, w = 132, h = 92;
+  if (!resumeBoxDrawn) {
+    menuTft.fillRect(x, y, w, h, TFT_BLACK);
+    menuTft.drawRect(x, y, w, h, TFT_WHITE);
+    menuTft.setTextColor(TFT_YELLOW, TFT_BLACK);
+    menuTft.setTextSize(2);
+    menuTft.setCursor(x + 28, y + 12);
+    menuTft.print("RESUME");
+    resumeBoxDrawn = true;
   }
-
-  tft.fillRect(boxX + 42, boxY + 34, 48, 30, TFT_BLACK);
-  tft.setTextColor(TFT_YELLOW, TFT_BLACK);
-  tft.setTextSize(4);
-  tft.setCursor(boxX + 50, boxY + 36);
-  tft.print(resumeCountdownValue);
+  menuTft.fillRect(x + 42, y + 38, 48, 38, TFT_BLACK);
+  menuTft.setTextColor(TFT_YELLOW, TFT_BLACK);
+  menuTft.setTextSize(4);
+  menuTft.setCursor(x + 54, y + 42);
+  menuTft.print(resumeCountdownVal);
 }
 
-void startResumeCountdown() {
-  resumeCountdownActive = true;
-  resumeCountdownBoxDrawn = false;
-  resumeCountdownValue = 3;
-  resumeCountdownLastMs = millis();
-  drawResumeCountdown();
-}
-
-bool updateResumeCountdown() {
-  unsigned long now = millis();
-  if (now - resumeCountdownLastMs >= 1000) {
-    resumeCountdownLastMs += 1000;
-    resumeCountdownValue--;
-    if (resumeCountdownValue <= 0) {
-      resumeCountdownActive = false;
-      resumeCountdownBoxDrawn = false;
-      boardNeedsRedraw = true;  
-      return false;
-    }
-    drawResumeCountdown();
-    SoundManager::play(SoundManager::SOUND_SCORE_TALLY); // Resume countdown audio tick
-  }
-  return true;
-}
-
-void drawQuitOverlay() {
-  int boxW = 196;
-  int boxH = 88;
-  int boxX = (maxX + 1 - boxW) / 2;
-  int boxY = (maxY + 1 - boxH) / 2;
-
-  tft.fillRect(boxX, boxY, boxW, boxH, TFT_BLACK);
-  tft.drawRect(boxX, boxY, boxW, boxH, TFT_YELLOW);
-  tft.drawRect(boxX + 2, boxY + 2, boxW - 4, boxH - 4, TFT_WHITE);
-
-  tft.setTextColor(TFT_YELLOW, TFT_BLACK);
-  tft.setTextSize(2);
-  tft.setCursor(boxX + 42, boxY + 18);
-  tft.print("QUIT GAME?");
-
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setTextSize(1);
-  tft.setCursor(boxX + 28, boxY + 54);
-  tft.print("ENTER quits   B cancels");
-}
-
-void cancelQuitOverlay() {
-  quitConfirm = false;
-  tft.fillScreen(backgroundColor);
-  drawBoardFrame();
-  drawBoard();
-  drawSidePanel();
-  drawGhostPiece();
-  drawPiece(currentPiece, pieceColors[currentPiece.type]);
-  boardNeedsRedraw = false;
-  pauseScreenDrawn = false;
-  if (gamePaused) {
-    drawPauseOverlay();
-  }
-}
-
-void displayGameOver() {
-  SD.begin(sdChipSelect);
+inline void displayGameOver() {
   int rank = HighScoreManager::saveScore("tetris", score);
+  loadBestScore();
 
-  int boxW = 196;
-  int boxH = 110;
-  int boxX = (maxX + 1 - boxW) / 2;
-  int boxY = (maxY + 1 - boxH) / 2;
+  int x = 22, y = 94, w = 196, h = 128;
+  menuTft.fillRect(x, y, w, h, TFT_BLACK);
+  menuTft.drawRect(x, y, w, h, TFT_RED);
+  menuTft.setTextColor(TFT_RED, TFT_BLACK);
+  menuTft.setTextSize(2);
+  menuTft.setCursor(x + 42, y + 14);
+  menuTft.print("GAME OVER");
 
-  tft.fillRect(boxX, boxY, boxW, boxH, TFT_BLACK);
-  tft.drawRect(boxX, boxY, boxW, boxH, TFT_RED);
-  tft.drawRect(boxX + 2, boxY + 2, boxW - 4, boxH - 4, TFT_WHITE);
-
-  tft.setTextColor(TFT_RED, TFT_BLACK);
-  tft.setTextSize(2);
-  tft.setCursor(boxX + 38, boxY + 12);
-  tft.print("GAME OVER");
-
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setTextSize(1);
-  tft.setCursor(boxX + 42, boxY + 46);
-  tft.print("Score: ");
-  tft.print(score);
-
-  unsigned long highScores[HighScoreManager::MAX_SCORES];
-  int count = HighScoreManager::loadScores("tetris", highScores);
-  if (count > 0) {
-    tft.setCursor(boxX + 42, boxY + 62);
-    tft.print("Best: ");
-    tft.print(highScores[0]);
-  }
-
+  menuTft.setTextSize(1);
+  menuTft.setTextColor(TFT_YELLOW, TFT_BLACK);
+  menuTft.setCursor(x + 36, y + 46);
+  menuTft.print("SCORE: "); menuTft.print(score);
+  menuTft.setTextColor(TFT_WHITE, TFT_BLACK);
+  menuTft.setCursor(x + 36, y + 64);
+  menuTft.print("BEST:  "); menuTft.print(bestScore);
   if (rank > 0 && rank <= HighScoreManager::MAX_SCORES) {
-    tft.setTextColor(TFT_YELLOW, TFT_BLACK);
-    tft.setCursor(boxX + 42, boxY + 80);
-    tft.print("Rank #");
-    tft.print(rank);
-    tft.print("!");
+    menuTft.setTextColor(TFT_GREEN, TFT_BLACK);
+    menuTft.setCursor(x + 36, y + 82);
+    menuTft.print("RANK:  #"); menuTft.print(rank);
   }
-
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setCursor(boxX + 32, boxY + 96);
-  tft.print("START or ENTER");
+  menuTft.setTextColor(TFT_CYAN, TFT_BLACK);
+  menuTft.setCursor(x + 34, y + 106);
+  menuTft.print("START: Play Again");
 }
 
-void returnToMenu() {
-  launcherExit = true;
-  onStartScreen = true;
-  inGame = false;
-  gameOver = false;
-  gamePaused = false;
-  quitConfirm = false;
-  resumeCountdownActive = false;
-  boardNeedsRedraw = true;
-  pauseScreenDrawn = false;
-  endScreenShown = false;
-  tft.fillScreen(backgroundColor);
+// ===================== GAME LOGIC =====================
+inline void spawnPiece() {
+  currentPiece = nextPiece;
+  currentPiece.col = 3;
+  currentPiece.row = -1;
+  currentPiece.rotation = 0;
+
+  nextPiece.type = nextBagPiece();
+  nextPiece.rotation = 0;
+  isLocking = false;
+  hasHeldThisTurn = false;
+
+  drawSidePanel();
+  if (pieceCollides(currentPiece)) {
+    gameOver = true;
+    SoundManager::play(SoundManager::SOUND_GAME_OVER);
+  } else {
+    drawGhost(false);
+    drawPiece(currentPiece, PIECE_COLORS[currentPiece.type]);
+  }
 }
 
-void resetGame() {
+inline void resetGame() {
   gameOver = false;
   gamePaused = false;
   quitConfirm = false;
@@ -662,286 +390,323 @@ void resetGame() {
   score = 0;
   clearedLines = 0;
   level = 1;
-  fallDelayMs = startFallDelayMs;
-
-  bagIndex = 7; 
+  fallDelayMs = 680;
+  bagIndex = 7;
   heldPieceType = -1;
   hasHeldThisTurn = false;
   isLocking = false;
+  horizHeldDir = 0;
+  for (int r = 0; r < BOARD_ROWS; r++)
+    for (int c = 0; c < BOARD_COLS; c++)
+      board[r][c] = EMPTY_CELL;
 
-  for (int row = 0; row < boardRows; row++) {
-    for (int col = 0; col < boardCols; col++) {
-      board[row][col] = emptyCell;
-    }
-  }
-
-  nextPiece.type = getNextBagPiece();
+  loadBestScore();
+  nextPiece.type = nextBagPiece();
   nextPiece.rotation = 0;
+
+  menuTft.fillScreen(TFT_BLACK);
+  drawBoardAll();
   spawnPiece();
-  
-  lastFallTime = millis();
-  lastSoftDropTime = 0;
-  SoundManager::play(SoundManager::SOUND_GAME_START); // Setup game start trigger
+  boardNeedsRedraw = false;
+  lastFallMs = millis();
+  SoundManager::play(SoundManager::SOUND_GAME_START);
 }
 
-void holdPiece() {
-  if (hasHeldThisTurn) return;
+inline bool movePiece(int dc, int dr, int drot) {
+  Tetromino m = currentPiece;
+  m.col += dc;
+  m.row += dr;
+  m.rotation = (m.rotation + drot + 4) % 4;
 
-  clearGhostPiece();
-  drawPiece(currentPiece, backgroundColor);
-
-  if (heldPieceType == -1) {
-    heldPieceType = currentPiece.type;
-    spawnPiece(); 
-  } else {
-    int temp = currentPiece.type;
-    currentPiece.type = heldPieceType;
-    heldPieceType = temp;
-    
-    currentPiece.col = 3;
-    currentPiece.row = -1;
-    currentPiece.rotation = 0;
-    
-    isLocking = false;
-    hasHeldThisTurn = true;
-    drawSidePanel();
-    
-    if (pieceCollides(currentPiece)) {
-      gameOver = true;
-      SoundManager::play(SoundManager::SOUND_GAME_OVER);
+  bool col = pieceCollides(m);
+  if (col && drot != 0) {
+    const int kicks[4][2] = { {1,0}, {-1,0}, {2,0}, {-2,0} };
+    for (int k = 0; k < 4; k++) {
+      Tetromino km = m;
+      km.col += kicks[k][0];
+      km.row += kicks[k][1];
+      if (!pieceCollides(km)) { m = km; col = false; break; }
     }
   }
+  if (col) return false;
 
-  if (!gameOver) {
-    drawPiece(currentPiece, pieceColors[currentPiece.type]);
-    drawGhostPiece();
-    lastFallTime = millis(); // Reset gravity timer post hold
-    SoundManager::play(SoundManager::SOUND_MENU_MOVE); // Piece shift click feedback
-  }
-}
+  drawGhost(true);
+  drawPiece(currentPiece, EMPTY_CELL);
+  currentPiece = m;
 
-void spawnPiece() {
-  currentPiece = nextPiece;
-  currentPiece.col = 3;
-  currentPiece.row = -1;
-  
-  nextPiece.type = getNextBagPiece();
-  nextPiece.rotation = 0;
-  
-  isLocking = false;
-  hasHeldThisTurn = false;
+  Tetromino test = currentPiece;
+  test.row++;
+  if (!pieceCollides(test)) isLocking = false;
+  else if (isLocking) lockTimer = millis();
 
-  drawSidePanel();
-
-  if (pieceCollides(currentPiece)) {
-    gameOver = true;
-    SoundManager::play(SoundManager::SOUND_GAME_OVER);
-  }
-}
-
-bool movePiece(int deltaCol, int deltaRow, int deltaRotation) {
-  Tetromino movedPiece = currentPiece;
-  movedPiece.col += deltaCol;
-  movedPiece.row += deltaRow;
-  movedPiece.rotation = (movedPiece.rotation + deltaRotation + 4) % 4;
-
-  bool collided = pieceCollides(movedPiece);
-
-  // Super Rotation System (SRS) Basic Wall Kick Logic Frame
-  if (collided && deltaRotation != 0) {
-    movedPiece.col += 1;
-    if (!pieceCollides(movedPiece)) collided = false;
-    else {
-      movedPiece.col -= 2;
-      if (!pieceCollides(movedPiece)) collided = false;
-      else {
-        movedPiece.col += 1; // reset horizontal alignment
-        movedPiece.row -= 1; // test vertical lift kick
-        if (!pieceCollides(movedPiece)) collided = false;
-        else {
-          movedPiece.row += 1; // return false, rotation strictly blocked
-        }
-      }
-    }
-  }
-
-  if (collided) return false;
-
-  clearGhostPiece();
-  drawPiece(currentPiece, backgroundColor);
-  currentPiece = movedPiece;
-
-  // Track and refresh Lock Delay Window mechanism explicitly
-  Tetromino groundTest = currentPiece;
-  groundTest.row += 1;
-  if (!pieceCollides(groundTest)) {
-    isLocking = false;
-  } else if (isLocking) {
-    lockTimer = millis(); // Refresh delay bounds actively when manipulated
-  }
-
-  drawPiece(currentPiece, pieceColors[currentPiece.type]);
-  drawGhostPiece();
+  drawGhost(false);
+  drawPiece(currentPiece, PIECE_COLORS[currentPiece.type]);
   return true;
 }
 
-void hardDropPiece() {
-  int droppedRows = 0;
-  while (movePiece(0, 1, 0)) {
-    droppedRows++;
-  }
-  score += droppedRows * 2;
-  isLocking = false; // Bypass delays upon hard slam trigger
-
-  lockPiece();
-  int lineCount = clearFullLines();
-  updateScore(lineCount);
-  drawBoard();
-  spawnPiece();
-
-  if (gameOver) {
-    displayGameOver();
-  } else {
-    drawPiece(currentPiece, pieceColors[currentPiece.type]);
-    drawGhostPiece();
-  }
-}
-
-void softDropPiece() {
-  if (movePiece(0, 1, 0)) {
-    score++;
-    drawSidePanel();
-    lastFallTime = millis();
-  } else if (!isLocking) {
-    isLocking = true;
-    lockTimer = millis();
-  }
-}
-
-void lockPiece() {
-  for (int y = 0; y < pieceSize; y++) {
-    for (int x = 0; x < pieceSize; x++) {
+inline void lockAndClear() {
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 4; x++) {
       if (!pieceCell(currentPiece.type, currentPiece.rotation, x, y)) continue;
-
-      int boardCol = currentPiece.col + x;
-      int boardRow = currentPiece.row + y;
-      if (boardRow >= 0 && boardRow < boardRows && boardCol >= 0 && boardCol < boardCols) {
-        board[boardRow][boardCol] = pieceColors[currentPiece.type];
+      int bc = currentPiece.col + x, br = currentPiece.row + y;
+      if (br >= 0 && br < BOARD_ROWS && bc >= 0 && bc < BOARD_COLS) {
+        board[br][bc] = PIECE_COLORS[currentPiece.type];
       }
     }
   }
-  SoundManager::play(SoundManager::SOUND_MENU_MOVE); // Thud/Lock feedback click
-}
 
-int clearFullLines() {
-  int lineCount = 0;
-
-  for (int row = boardRows - 1; row >= 0; row--) {
-    bool rowFull = true;
-    for (int col = 0; col < boardCols; col++) {
-      if (board[row][col] == emptyCell) {
-        rowFull = false;
-        break;
-      }
+  int lines = 0;
+  for (int r = BOARD_ROWS - 1; r >= 0; r--) {
+    bool full = true;
+    for (int c = 0; c < BOARD_COLS; c++) if (board[r][c] == EMPTY_CELL) { full = false; break; }
+    if (full) {
+      lines++;
+      for (int mr = r; mr > 0; mr--)
+        for (int c = 0; c < BOARD_COLS; c++) board[mr][c] = board[mr - 1][c];
+      for (int c = 0; c < BOARD_COLS; c++) board[0][c] = EMPTY_CELL;
+      r++;
     }
-
-    if (!rowFull) continue;
-
-    lineCount++;
-    for (int pullRow = row; pullRow > 0; pullRow--) {
-      for (int col = 0; col < boardCols; col++) {
-        board[pullRow][col] = board[pullRow - 1][col];
-      }
-    }
-    for (int col = 0; col < boardCols; col++) {
-      board[0][col] = emptyCell;
-    }
-    row++;
   }
 
-  return lineCount;
+  if (lines > 0) {
+    const int pts[5] = { 0, 100, 300, 500, 800 };
+    score += pts[min(lines, 4)] * level;
+    if ((unsigned long)score > bestScore) bestScore = score;
+    clearedLines += lines;
+    level = 1 + clearedLines / 10;
+    fallDelayMs = max(90UL, 680UL - (unsigned long)(level - 1) * 55UL);
+    SoundManager::play(lines == 4 ? SoundManager::SOUND_POWERUP : SoundManager::SOUND_COIN);
+    drawBoardAll();
+  } else {
+    SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+  }
+
+  spawnPiece();
 }
 
-void updateScore(int lineCount) {
-  if (lineCount <= 0) {
+inline void holdPiece() {
+  if (hasHeldThisTurn) return;
+  drawGhost(true);
+  drawPiece(currentPiece, EMPTY_CELL);
+  if (heldPieceType == -1) {
+    heldPieceType = currentPiece.type;
+    spawnPiece();
+    hasHeldThisTurn = true;
+  } else {
+    int tmp = currentPiece.type;
+    currentPiece.type = heldPieceType;
+    heldPieceType = tmp;
+    currentPiece.col = 3;
+    currentPiece.row = -1;
+    currentPiece.rotation = 0;
+    isLocking = false;
+    hasHeldThisTurn = true;
     drawSidePanel();
+    if (pieceCollides(currentPiece)) {
+      gameOver = true;
+      SoundManager::play(SoundManager::SOUND_GAME_OVER);
+    } else {
+      drawGhost(false);
+      drawPiece(currentPiece, PIECE_COLORS[currentPiece.type]);
+    }
+  }
+  SoundManager::play(SoundManager::SOUND_MENU_SELECT);
+}
+
+// ===================== LIFECYCLE =====================
+inline void setupGame() {
+  launcherExit = false;
+  menuTft.setRotation(2);
+  menuTft.fillScreen(TFT_BLACK);
+  onStartScreen = true;
+  gameOver = false;
+  gamePaused = false;
+  quitConfirm = false;
+  boardNeedsRedraw = true;
+  pauseScreenDrawn = false;
+  endScreenShown = false;
+  resumeCountdownActive = false;
+  lastDebounceMs = millis();
+  loadBestScore();
+}
+
+inline void loopGame() {
+  scanButtons();
+  unsigned long now = millis();
+
+  if (quitConfirm) {
+    if (tapped(B) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      quitConfirm = false;
+      boardNeedsRedraw = true;
+      pauseScreenDrawn = false;
+      SoundManager::play(SoundManager::SOUND_MENU_BACK);
+    } else if (tapped(Enter) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      SoundManager::play(SoundManager::SOUND_MENU_SELECT);
+      launcherExit = true;
+      updateButtons();
+      return;
+    }
+    updateButtons();
+    delay(10);
     return;
   }
 
-  // Classic Scoring logic multiplied dynamically against baseline player execution levels
-  int lineScores[] = { 0, 40, 100, 300, 1200 };
-  score += lineScores[lineCount] * level;
-  clearedLines += lineCount;
-  level = 1 + clearedLines / 10;
-
-  unsigned long speedUp = (level - 1) * 45;
-  fallDelayMs = (startFallDelayMs > speedUp + minFallDelayMs) ? startFallDelayMs - speedUp : minFallDelayMs;
-  drawSidePanel();
-  SoundManager::play(SoundManager::SOUND_SCORE_TALLY); // Clear line alert tone
-}
-
-void processGameInput() {
-  if (buttonTapped(Left) && (millis() - globalDebounceTime > debounceDelayMs)) {
-    globalDebounceTime = millis();
-    movePiece(-1, 0, 0);
-  }
-  if (buttonTapped(Right) && (millis() - globalDebounceTime > debounceDelayMs)) {
-    globalDebounceTime = millis();
-    movePiece(1, 0, 0);
-  }
-  if (buttonTapped(Up) && (millis() - globalDebounceTime > debounceDelayMs)) {
-    globalDebounceTime = millis();
-    movePiece(0, 0, 1);
-  }
-  if (buttonTapped(Start) && (millis() - globalDebounceTime > debounceDelayMs)) {
-    globalDebounceTime = millis();
-    holdPiece();
-  }
-  if (buttons[Down].pressed) {
-    if (buttonTapped(Down) || millis() - lastSoftDropTime > softDropRepeatMs) {
-      lastSoftDropTime = millis();
-      softDropPiece();
+  if (tapped(B) && now - lastDebounceMs > DEBOUNCE_MS) {
+    lastDebounceMs = now;
+    if (onStartScreen) {
+      SoundManager::play(SoundManager::SOUND_MENU_BACK);
+      launcherExit = true;
+      updateButtons();
+      return;
     }
-  } else {
-    lastSoftDropTime = 0;
+    quitConfirm = true;
+    drawQuitOverlay();
+    SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+    updateButtons();
+    delay(10);
+    return;
   }
-  if (buttonTapped(Enter) && (millis() - globalDebounceTime > debounceDelayMs)) {
-    globalDebounceTime = millis();
-    hardDropPiece();
-  }
-}
 
-void processGravity() {
-  if (isLocking) {
-    if (millis() - lockTimer >= lockDelayMs) {
-      isLocking = false;
-      lockPiece();
-      int lineCount = clearFullLines();
-      updateScore(lineCount);
-      drawBoard();
-      spawnPiece();
-      
-      if (gameOver) displayGameOver();
-      else {
-        drawPiece(currentPiece, pieceColors[currentPiece.type]);
-        drawGhostPiece();
+  if (onStartScreen) {
+    if (boardNeedsRedraw) { drawStartScreen(); boardNeedsRedraw = false; }
+    if ((tapped(Start) || tapped(Enter)) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      onStartScreen = false;
+      resetGame();
+    }
+    updateButtons();
+    delay(10);
+    return;
+  }
+
+  if (gameOver) {
+    if (!endScreenShown) { displayGameOver(); endScreenShown = true; }
+    if ((tapped(Start) || tapped(Enter)) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      resetGame();
+    }
+    updateButtons();
+    delay(10);
+    return;
+  }
+
+  if (tapped(Start) && now - lastDebounceMs > DEBOUNCE_MS) {
+    lastDebounceMs = now;
+    if (resumeCountdownActive) {
+      resumeCountdownActive = false;
+      gamePaused = true;
+      pauseScreenDrawn = false;
+    } else {
+      gamePaused = !gamePaused;
+      if (!gamePaused) {
+        pauseScreenDrawn = false;
+        resumeCountdownActive = true;
+        resumeBoxDrawn = false;
+        resumeCountdownVal = 3;
+        resumeCountdownMs = now;
+        drawResumeCountdown();
+        SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
+      } else {
+        SoundManager::play(SoundManager::SOUND_MENU_BACK);
       }
     }
-    return; 
   }
 
-  if (millis() - lastFallTime < fallDelayMs) return;
-  lastFallTime = millis();
+  if (resumeCountdownActive) {
+    if (now - resumeCountdownMs >= 1000) {
+      resumeCountdownMs = now;
+      resumeCountdownVal--;
+      if (resumeCountdownVal <= 0) {
+        resumeCountdownActive = false;
+        boardNeedsRedraw = true;
+        lastFallMs = now;
+      } else {
+        drawResumeCountdown();
+        SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
+      }
+    }
+    updateButtons();
+    delay(10);
+    return;
+  }
 
-  Tetromino testPiece = currentPiece;
-  testPiece.row += 1;
+  if (gamePaused) {
+    if (!pauseScreenDrawn) drawPauseOverlay();
+    updateButtons();
+    delay(10);
+    return;
+  }
 
-  if (pieceCollides(testPiece)) {
-    isLocking = true;
-    lockTimer = millis();
+  if (boardNeedsRedraw) {
+    menuTft.fillScreen(TFT_BLACK);
+    drawBoardAll();
+    drawSidePanel();
+    drawGhost(false);
+    drawPiece(currentPiece, PIECE_COLORS[currentPiece.type]);
+    boardNeedsRedraw = false;
+  }
+
+  // Horizontal movement with DAS/ARR
+  int hDir = buttons[Left].pressed ? -1 : (buttons[Right].pressed ? 1 : 0);
+  if (hDir != 0) {
+    if (hDir != horizHeldDir) {
+      horizHeldDir = hDir;
+      horizHoldStartMs = now;
+      horizLastRepMs = now;
+      if (movePiece(hDir, 0, 0)) SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+    } else if (now - horizHoldStartMs >= 180 && now - horizLastRepMs >= 65) {
+      horizLastRepMs = now;
+      movePiece(hDir, 0, 0);
+    }
   } else {
-    movePiece(0, 1, 0);
+    horizHeldDir = 0;
   }
+
+  if (tapped(Up)) {
+    if (movePiece(0, 0, 1)) SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+  }
+  if (tapped(A)) {
+    holdPiece();
+  }
+  if (tapped(Enter)) {
+    int dropped = 0;
+    while (movePiece(0, 1, 0)) dropped++;
+    score += dropped * 2;
+    if ((unsigned long)score > bestScore) bestScore = score;
+    isLocking = false;
+    lockAndClear();
+    lastFallMs = now;
+  }
+  if (buttons[Down].pressed && now - lastSoftDropMs >= 55) {
+    lastSoftDropMs = now;
+    if (movePiece(0, 1, 0)) {
+      score++;
+      if ((unsigned long)score > bestScore) bestScore = score;
+      lastFallMs = now;
+    }
+  }
+
+  // Gravity & lock delay
+  if (!gameOver) {
+    Tetromino test = currentPiece;
+    test.row++;
+    if (pieceCollides(test)) {
+      if (!isLocking) { isLocking = true; lockTimer = now; }
+      else if (now - lockTimer >= LOCK_DELAY_MS) {
+        isLocking = false;
+        lockAndClear();
+        lastFallMs = now;
+      }
+    } else if (now - lastFallMs >= fallDelayMs) {
+      lastFallMs = now;
+      movePiece(0, 1, 0);
+    }
+  }
+
+  updateButtons();
+  delay(8);
 }
 
-}  // namespace TetrisGame
+} // namespace TetrisGame

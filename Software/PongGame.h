@@ -1,974 +1,567 @@
 #pragma once
 #include <Arduino.h>
 #include "ButtonDefinitions.h"
-#include "SoundManager.h"        // Added SoundManager Integration
+#include "HighScoreManager.h"
+#include "SoundManager.h"
+
+extern TFT_eSPI menuTft;
+extern TFT_eSprite animSprite;
 
 namespace PongGame {
+
 inline bool launcherExit = false;
-inline bool shouldExitToLauncher() {
-  return launcherExit;
-}
-const int dacPin = 25;
+inline bool shouldExitToLauncher() { return launcherExit; }
 
-inline TFT_eSPI tft = TFT_eSPI();
+inline const int SCREEN_W = 320;
+inline const int SCREEN_H = 240;
+inline const int PADDLE_W = 6;
+inline const int PADDLE_H = 42;
+inline const int PLAYER_X = 12;
+inline const int CPU_X = SCREEN_W - 12 - PADDLE_W;
+inline const int BALL_R = 4;
 
-const uint16_t backgroundColor = TFT_GREEN;
-const uint16_t menuBackgroundColor = TFT_BLACK;
-const int screenCenterX = 160;
-const int screenCenterY = 120;
-const int maxX = 319;
-const int maxY = 239;
+inline const uint16_t COL_COURT = 0x0385; // Rich tennis-table green
 
-inline bool startImageDrawn = false;
-inline bool byeImageDrawn = false;
-inline bool onStartScreen = true;
-inline bool onSettingsMenu = false;
-inline bool inPongGame = false;
-inline bool gameOver = false;
-inline bool gamePaused = false;
-inline bool courtDrawn = false;
-inline bool menuNeedsRedraw = true;
-inline bool resumeCountdownActive = false;
-inline int resumeCountdownValue = 0;
-inline unsigned long resumeCountdownLastMs = 0;
-inline bool resumeCountdownBoxDrawn = false;
+// ===================== SETTINGS =====================
+inline int selectedMenuRow = 0;
+inline int diffSetting = 1;      // 0=Easy, 1=Med, 2=Hard
+inline int winScoreSetting = 5;  // 3..10
+inline int ballSpeedSetting = 1; // 0=Slow, 1=Med, 2=Fast
 
-const int paddleWidth = 5;
-const int paddleHeight = 40;
-const int playerX = 10;
-const int computerX = maxX - 10 - paddleWidth;
-const int ballSize = 5;
+inline const char* DIFF_LABELS[3]  = { "EASY", "MED", "HARD" };
+inline const char* SPEED_LABELS[3] = { "SLOW", "MED", "FAST" };
 
-const int playerSpeed = 3;
-const int minBallSpeed = 2;
+// ===================== STATE =====================
+inline float playerY = 99.0f;
+inline float cpuY = 99.0f;
+inline float cpuTargetY = 99.0f;
+inline float ballX = 160.0f, ballY = 120.0f;
+inline float ballVX = 3.0f, ballVY = 2.0f;
+inline float trailX[4], trailY[4];
 
-inline int computerSpeed = 2;
-inline int computerAimError = 45;
-inline int maxBallSpeed = 8;
-inline int winScore = 5;
-
-const int menuItemCount = 3;
-inline int selectedMenuItem = 0;
-inline int difficultySetting = 0;
-inline int winScoreSetting = 5;
-inline int ballSpeedSetting = 0;
-
-const char* difficultyLabels[] = { "Easy", "Med", "Hard" };
-const char* ballSpeedLabels[] = { "Slow", "Med", "Fast" };
-
-inline int playerY = screenCenterY - paddleHeight / 2;
-inline int computerY = screenCenterY - paddleHeight / 2;
-inline int playerOldY = -1;
-inline int computerOldY = -1;
-inline int ballX = screenCenterX - ballSize / 2;
-inline int ballY = screenCenterY - ballSize / 2;
-inline int ballVelX = minBallSpeed;
-inline int ballVelY = 2;
-
-// FIX: Changed sentinel value from -1 to -999 so off-screen negative positions don't trip safety checks
-inline int oldBallX = -999;
-inline int oldBallY = -999;
+inline float cpuSpeed = 2.6f;
+inline int cpuAimError = 24;
+inline float maxBallSpeed = 7.0f;
 
 inline int playerScore = 0;
-inline int computerScore = 0;
-inline int lastPlayerScore = -1;
-inline int lastComputerScore = -1;
+inline int cpuScore = 0;
+inline int rallyCount = 0;
+inline int bestRally = 0;
+inline unsigned long bestScore = 0;
+inline int savedRank = 0;
+
+inline bool onMenu = true;
+inline bool gameOver = false;
+inline bool quitConfirm = false;
+inline bool gamePaused = false;
+inline bool servePending = false;
+inline bool serveRight = true;
+inline unsigned long serveStartMs = 0;
+
+inline bool resumeCountdownActive = false;
+inline int resumeCountdownVal = 0;
+inline unsigned long resumeCountdownMs = 0;
 
 inline unsigned long lastFrameMs = 0;
-const unsigned long frameIntervalMs = 16;
-const int hitPaddleSampleCount = 1133;
-const unsigned long soundSampleIntervalUs = 125;
-const unsigned long serveDelayMs = 500;
-inline bool soundPlaying = false;
-inline int soundSampleIndex = 0;
-inline unsigned long lastSoundSampleUs = 0;
+inline unsigned long lastDebounceMs = 0;
+inline const unsigned long FRAME_MS = 16; // Smooth 60 FPS!
+inline const unsigned long DEBOUNCE_MS = 150;
+inline int aiTick = 0;
 
-inline bool servePending = false;
-inline bool pendingServeTowardRight = true;
-inline unsigned long serveDelayStartMs = 0;
-inline unsigned int computerMoveFrame = 0;
+// ===================== INPUT =====================
+inline void scanButtons() {
+  for (int i = 0; i < buttonCount; i++) buttons[i].pressed = !digitalRead(buttons[i].pin);
+}
+inline bool tapped(buttonName b) { return buttons[b].pressed && !buttons[b].lastPressed; }
+inline void updateButtons() {
+  for (int i = 0; i < buttonCount; i++) buttons[i].lastPressed = buttons[i].pressed;
+}
 
-const unsigned long menuCooldownMs = 400;
-const unsigned long menuReleaseHoldMs = 250;
-inline unsigned long menuLastActionMs = 0;
-inline unsigned long menuReleaseStartMs = 0;
-inline bool menuActionLocked = false;
-inline bool playerWonGame = false;
-inline bool computerWonGame = false;
-inline bool gameOverOverlayDrawn = false;
-inline bool quitConfirm = false;
+// ===================== HELPERS =====================
+inline void loadBestScore() {
+  unsigned long scores[HighScoreManager::MAX_SCORES];
+  int cnt = HighScoreManager::loadScores("pong", scores);
+  bestScore = (cnt > 0) ? scores[0] : 0;
+}
 
-// Forward Declarations to guarantee compilation
-void readButtons();
-void updateButtonStates();
-bool buttonPressed(buttonName button);
-void resetMenuInputState();
-void updateMenuInputGate();
-bool menuCanAcceptInput();
-bool menuButtonPressed(buttonName button);
-void applySettingsFromMenu();
-void decreaseSelectedSetting();
-void increaseSelectedSetting();
-void drawSlider(int x, int y, int width, int value, int minValue, int maxValue, bool selected);
-void drawSettingsMenu();
-void processSettingsMenu();
-void startNewMatch();
-void resetToTitle();
-void togglePause();
-void drawPauseOverlay();
-void drawResumeCountdown();
-void startResumeCountdown();
-bool updateResumeCountdown();
-void drawQuitOverlay();
-void cancelQuitOverlay();
-void clearPauseOverlay();
-void redrawActiveGame();
-void drawCourt();
-void redrawCenterLineInRect(int rx, int ry, int rw, int rh);
-void clearBallArea(int x, int y);
-void clearBallTrail(int fromX, int fromY, int toX, int toY);
-void drawPaddle(int x, int y, uint16_t color);
-void processPlayerMovement();
-int predictBallYAtX(int targetX);
-void processComputerMovement();
-bool rectsOverlap(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh);
-void handlePaddleHit(int paddleX, int paddleY, bool isLeftPaddle);
-void processBallMovement();
-void scheduleServe(bool towardRight);
-void updateServeDelay();
-void serveBall(bool towardRight);
-void drawScore();
-void endGame();
-void displayStartImage();
-void displayByeImage();
-void drawGameOverOverlay();
-void displayGameOverScreen();
-void startCollisionSound();
-void updateCollisionSound();
+inline void applySettings() {
+  if (diffSetting == 0)      { cpuSpeed = 1.9f; cpuAimError = 42; }
+  else if (diffSetting == 1) { cpuSpeed = 2.8f; cpuAimError = 22; }
+  else                       { cpuSpeed = 3.8f; cpuAimError = 8;  }
 
-inline void setupGame() {
-  launcherExit = false;
-  tft.init();
-  tft.setRotation(3);
-  tft.fillScreen(backgroundColor);
-  randomSeed(esp_random());
-  resetMenuInputState();
+  if (ballSpeedSetting == 0)      maxBallSpeed = 5.5f;
+  else if (ballSpeedSetting == 1) maxBallSpeed = 7.5f;
+  else                            maxBallSpeed = 9.5f;
+}
 
-  for (int i = 0; i < buttonCount; i++) {
-    pinMode(buttons[i].pin, INPUT_PULLUP);
+inline void resetBall(bool toRight) {
+  ballX = SCREEN_W * 0.5f;
+  ballY = SCREEN_H * 0.5f;
+  float startSpd = (ballSpeedSetting == 0) ? 2.8f : (ballSpeedSetting == 1) ? 3.5f : 4.2f;
+  ballVX = toRight ? startSpd : -startSpd;
+  ballVY = (random(0, 2) == 0 ? 1.0f : -1.0f) * (1.2f + random(0, 15) / 10.0f);
+  for (int i = 0; i < 4; i++) { trailX[i] = ballX; trailY[i] = ballY; }
+  rallyCount = 0;
+}
+
+inline void startMatch() {
+  applySettings();
+  playerScore = 0;
+  cpuScore = 0;
+  rallyCount = 0;
+  bestRally = 0;
+  savedRank = 0;
+  playerY = (SCREEN_H - PADDLE_H) * 0.5f;
+  cpuY = playerY;
+  cpuTargetY = playerY;
+  gameOver = false;
+  quitConfirm = false;
+  gamePaused = false;
+  resumeCountdownActive = false;
+  servePending = true;
+  serveRight = true;
+  serveStartMs = millis();
+  resetBall(true);
+  loadBestScore();
+  SoundManager::play(SoundManager::SOUND_GAME_START);
+}
+
+inline float predictBallY() {
+  if (ballVX <= 0.05f) return SCREEN_H * 0.5f;
+  float tx = ballX, ty = ballY, vy = ballVY;
+  int guard = 0;
+  while (tx < CPU_X && guard < 200) {
+    tx += ballVX;
+    ty += vy;
+    if (ty <= BALL_R + 2) { ty = BALL_R + 2; vy = -vy; }
+    else if (ty >= SCREEN_H - BALL_R - 2) { ty = SCREEN_H - BALL_R - 2; vy = -vy; }
+    guard++;
+  }
+  return ty;
+}
+
+// ===================== RENDERING =====================
+inline void drawSlider(int x, int y, int w, int val, int minV, int maxV, bool sel) {
+  animSprite.fillRect(x, y, w, 12, sel ? 0x2104 : 0x1082);
+  animSprite.drawRect(x, y, w, 12, sel ? TFT_YELLOW : TFT_DARKGREY);
+  int fw = (maxV > minV) ? ((val - minV) * (w - 4)) / (maxV - minV) : (w - 4);
+  if (fw > 0) animSprite.fillRect(x + 2, y + 2, fw, 8, sel ? TFT_YELLOW : TFT_CYAN);
+}
+
+inline void drawMenu() {
+  animSprite.fillSprite(TFT_BLACK);
+  animSprite.drawRect(10, 10, SCREEN_W - 20, SCREEN_H - 20, TFT_GREEN);
+
+  animSprite.setTextColor(TFT_GREEN, TFT_BLACK);
+  animSprite.setTextSize(3);
+  animSprite.setCursor(124, 20);
+  animSprite.print("PONG");
+  animSprite.drawFastHLine(28, 50, 264, TFT_DARKGREY);
+
+  const char* labels[3] = { "DIFFICULTY", "WIN SCORE", "BALL SPEED" };
+  for (int i = 0; i < 3; i++) {
+    int y = 62 + i * 40;
+    bool sel = (i == selectedMenuRow);
+    animSprite.setTextSize(1);
+    animSprite.setTextColor(sel ? TFT_YELLOW : TFT_WHITE, TFT_BLACK);
+    animSprite.setCursor(26, y);
+    animSprite.print(sel ? "> " : "  ");
+    animSprite.print(labels[i]);
+
+    if (i == 0) {
+      drawSlider(36, y + 12, 180, diffSetting, 0, 2, sel);
+      animSprite.setCursor(228, y + 14);
+      animSprite.print(DIFF_LABELS[diffSetting]);
+    } else if (i == 1) {
+      drawSlider(36, y + 12, 180, winScoreSetting, 3, 10, sel);
+      animSprite.setCursor(228, y + 14);
+      animSprite.print(winScoreSetting);
+    } else {
+      drawSlider(36, y + 12, 180, ballSpeedSetting, 0, 2, sel);
+      animSprite.setCursor(228, y + 14);
+      animSprite.print(SPEED_LABELS[ballSpeedSetting]);
+    }
   }
 
-  applySettingsFromMenu();
+  animSprite.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+  animSprite.setCursor(32, 184);
+  animSprite.print("UP/DN:Select  L/R:Adjust  B:Back");
+
+  animSprite.setTextSize(2);
+  animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+  animSprite.setCursor(68, 202);
+  animSprite.print("PRESS START");
+  animSprite.pushSprite(0, 0);
+}
+
+inline void renderGame() {
+  animSprite.fillSprite(COL_COURT);
+
+  // Outer court border & center dashed line
+  animSprite.drawRect(2, 2, SCREEN_W - 4, SCREEN_H - 4, TFT_WHITE);
+  for (int y = 6; y < SCREEN_H - 6; y += 12) {
+    animSprite.fillRect(SCREEN_W / 2 - 1, y, 2, 6, 0xAD55);
+  }
+
+  // Scores
+  animSprite.setTextSize(3);
+  animSprite.setTextColor(TFT_WHITE, COL_COURT);
+  animSprite.setCursor(116, 12);
+  animSprite.print(playerScore);
+  animSprite.setCursor(186, 12);
+  animSprite.print(cpuScore);
+
+  // Subtle rally indicator
+  if (rallyCount >= 3) {
+    animSprite.setTextSize(1);
+    animSprite.setTextColor(TFT_YELLOW, COL_COURT);
+    animSprite.setCursor(134, 224);
+    animSprite.print("RALLY ");
+    animSprite.print(rallyCount);
+  }
+
+  // Paddles
+  animSprite.fillRoundRect(PLAYER_X, (int)playerY, PADDLE_W, PADDLE_H, 2, TFT_CYAN);
+  animSprite.drawRoundRect(PLAYER_X, (int)playerY, PADDLE_W, PADDLE_H, 2, TFT_WHITE);
+  animSprite.fillRoundRect(CPU_X, (int)cpuY, PADDLE_W, PADDLE_H, 2, TFT_ORANGE);
+  animSprite.drawRoundRect(CPU_X, (int)cpuY, PADDLE_W, PADDLE_H, 2, TFT_WHITE);
+
+  // Ball & subtle trail
+  if (!servePending && !gameOver) {
+    for (int i = 3; i >= 1; i--) {
+      animSprite.fillCircle((int)trailX[i], (int)trailY[i], max(1, BALL_R - i), 0x4E68);
+    }
+    animSprite.fillCircle((int)ballX, (int)ballY, BALL_R, TFT_YELLOW);
+    animSprite.drawCircle((int)ballX, (int)ballY, BALL_R, TFT_WHITE);
+  } else if (servePending && !gameOver) {
+    animSprite.fillCircle(SCREEN_W / 2, SCREEN_H / 2, BALL_R, TFT_WHITE);
+  }
+
+  // Overlays
+  if (gamePaused) {
+    animSprite.fillRect(88, 92, 144, 56, TFT_BLACK);
+    animSprite.drawRect(86, 90, 148, 60, TFT_WHITE);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(124, 102);
+    animSprite.print("PAUSED");
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setTextSize(1);
+    animSprite.setCursor(102, 128);
+    animSprite.print("START to Resume");
+  }
+
+  if (resumeCountdownActive) {
+    animSprite.fillRect(102, 76, 116, 86, TFT_BLACK);
+    animSprite.drawRect(100, 74, 120, 90, TFT_WHITE);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(124, 84);
+    animSprite.print("RESUME");
+    animSprite.setTextSize(4);
+    animSprite.setCursor(148, 114);
+    animSprite.print(resumeCountdownVal);
+  }
+
+  if (gameOver) {
+    bool won = (playerScore > cpuScore);
+    animSprite.fillRect(54, 52, 212, 134, TFT_BLACK);
+    animSprite.drawRect(52, 50, 216, 138, won ? TFT_GREEN : TFT_RED);
+    animSprite.setTextColor(won ? TFT_GREEN : TFT_RED, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(won ? 106 : 100, 62);
+    animSprite.print(won ? "YOU WIN!" : "CPU WINS");
+
+    animSprite.setTextSize(1);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setCursor(86, 92);
+    animSprite.print("SCORE: ");
+    animSprite.print(playerScore);
+    animSprite.print(" - ");
+    animSprite.print(cpuScore);
+
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setCursor(86, 110);
+    animSprite.print("BEST RALLY: ");
+    animSprite.print(bestRally);
+
+    if (bestScore > 0) {
+      animSprite.setCursor(86, 126);
+      animSprite.print("HIGH SCORE: ");
+      animSprite.print(bestScore);
+    }
+
+    if (savedRank > 0 && savedRank <= HighScoreManager::MAX_SCORES) {
+      animSprite.setTextColor(TFT_GREEN, TFT_BLACK);
+      animSprite.setCursor(86, 142);
+      animSprite.print("RANK: #");
+      animSprite.print(savedRank);
+    }
+
+    animSprite.setTextColor(TFT_CYAN, TFT_BLACK);
+    animSprite.setCursor(74, 162);
+    animSprite.print("START: Rematch  B: Quit");
+  }
+
+  if (quitConfirm) {
+    animSprite.fillRect(54, 76, 212, 88, TFT_BLACK);
+    animSprite.drawRect(52, 74, 216, 92, TFT_YELLOW);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(104, 92);
+    animSprite.print("QUIT GAME?");
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setTextSize(1);
+    animSprite.setCursor(74, 130);
+    animSprite.print("ENTER: Quit   B: Cancel");
+  }
+
+  animSprite.pushSprite(0, 0);
+}
+
+// ===================== LIFECYCLE =====================
+inline void setupGame() {
+  launcherExit = false;
+  menuTft.setRotation(3);
+  menuTft.fillScreen(TFT_BLACK);
+  onMenu = true;
+  gameOver = false;
+  quitConfirm = false;
+  gamePaused = false;
+  resumeCountdownActive = false;
+  lastFrameMs = millis();
+  lastDebounceMs = millis();
+  loadBestScore();
 }
 
 inline void loopGame() {
-  readButtons();
-  updateCollisionSound();
+  scanButtons();
+  unsigned long now = millis();
 
-  // Handle quit confirmation from any state
   if (quitConfirm) {
-    if (buttonPressed(B)) {
+    if (tapped(B) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      quitConfirm = false;
       SoundManager::play(SoundManager::SOUND_MENU_BACK);
-      cancelQuitOverlay();
-    }
-    if (buttonPressed(Enter)) {
+    } else if (tapped(Enter) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
       SoundManager::play(SoundManager::SOUND_MENU_SELECT);
-      resetToTitle();
+      launcherExit = true;
+      updateButtons();
+      return;
     }
-    updateButtonStates();
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(); }
+    updateButtons();
+    delay(4);
     return;
   }
 
-  // Check for B button to initiate quit from any state
-  if (buttonPressed(B)) {
+  if (tapped(B) && now - lastDebounceMs > DEBOUNCE_MS) {
+    lastDebounceMs = now;
+    if (onMenu) {
+      SoundManager::play(SoundManager::SOUND_MENU_BACK);
+      launcherExit = true;
+      updateButtons();
+      return;
+    }
     quitConfirm = true;
     SoundManager::play(SoundManager::SOUND_MENU_MOVE);
-    drawQuitOverlay();
-    updateButtonStates();
+    renderGame();
+    updateButtons();
+    delay(4);
     return;
   }
 
-  if (onStartScreen) {
-    displayStartImage();
-    updateMenuInputGate();
-    if (menuButtonPressed(Start)) {
-      SoundManager::play(SoundManager::SOUND_MENU_SELECT);
-      onStartScreen = false;
-      onSettingsMenu = true;
-      menuNeedsRedraw = true;
-      resetMenuInputState();
-      tft.fillScreen(menuBackgroundColor);
+  if (onMenu) {
+    if (tapped(Up) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      selectedMenuRow = (selectedMenuRow + 2) % 3;
+      SoundManager::play(SoundManager::SOUND_MENU_MOVE);
     }
-    updateButtonStates();
-    return;
-  }
-
-  if (onSettingsMenu) {
-    processSettingsMenu();
-    updateButtonStates();
+    if (tapped(Down) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      selectedMenuRow = (selectedMenuRow + 1) % 3;
+      SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+    }
+    if (tapped(Left) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      if (selectedMenuRow == 0) diffSetting = max(0, diffSetting - 1);
+      else if (selectedMenuRow == 1) winScoreSetting = max(3, winScoreSetting - 1);
+      else ballSpeedSetting = max(0, ballSpeedSetting - 1);
+      SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+    }
+    if (tapped(Right) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      if (selectedMenuRow == 0) diffSetting = min(2, diffSetting + 1);
+      else if (selectedMenuRow == 1) winScoreSetting = min(10, winScoreSetting + 1);
+      else ballSpeedSetting = min(2, ballSpeedSetting + 1);
+      SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+    }
+    if ((tapped(Start) || tapped(Enter)) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      onMenu = false;
+      startMatch();
+    }
+    if (now - lastFrameMs >= 33) { lastFrameMs = now; drawMenu(); }
+    updateButtons();
+    delay(6);
     return;
   }
 
   if (gameOver) {
-    displayGameOverScreen();
-    updateMenuInputGate();
-    if (menuButtonPressed(Start)) {
-      onStartScreen = true;
-      gameOver = false;
-      startImageDrawn = false;
+    if ((tapped(Start) || tapped(Enter)) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      startMatch();
     }
-    updateButtonStates();
+    if (now - lastFrameMs >= 33) { lastFrameMs = now; renderGame(); }
+    updateButtons();
+    delay(6);
     return;
   }
 
-  if (inPongGame) {
-    if (buttonPressed(A)) {
-      togglePause();
-    }
-
+  if (tapped(Start) && now - lastDebounceMs > DEBOUNCE_MS) {
+    lastDebounceMs = now;
     if (resumeCountdownActive) {
-      if (updateResumeCountdown()) {
-        updateButtonStates();
-        return;
-      }
-    }
-
-    if (!gamePaused) {
-      updateServeDelay();
-      unsigned long now = millis();
-      if (now - lastFrameMs >= frameIntervalMs) {
-        lastFrameMs = now;
-        processPlayerMovement();
-        processComputerMovement();
-        if (!servePending) {
-          processBallMovement();
-        }
-        drawScore();
-      }
-    }
-  }
-
-  updateButtonStates();
-}
-
-inline void readButtons() {
-  for (int i = 0; i < buttonCount; i++) {
-    buttons[i].pressed = !digitalRead(buttons[i].pin);
-  }
-}
-
-inline void updateButtonStates() {
-  for (int i = 0; i < buttonCount; i++) {
-    buttons[i].lastPressed = buttons[i].pressed;
-  }
-}
-
-inline bool buttonPressed(buttonName button) {
-  return buttons[button].pressed && !buttons[button].lastPressed;
-}
-
-inline void resetMenuInputState() {
-  menuLastActionMs = 0;
-  menuReleaseStartMs = 0;
-  menuActionLocked = false;
-}
-
-inline void updateMenuInputGate() {
-  bool anyDown = false;
-  for (int i = 1; i < buttonCount; i++) {
-    if (buttons[i].pressed) {
-      anyDown = true;
-      break;
-    }
-  }
-
-  if (!anyDown) {
-    if (menuActionLocked) {
-      if (menuReleaseStartMs == 0) {
-        menuReleaseStartMs = millis();
-      } else if (millis() - menuReleaseStartMs >= menuReleaseHoldMs) {
-        menuActionLocked = false;
-        menuReleaseStartMs = 0;
-      }
-    } else {
-      menuReleaseStartMs = 0;
-    }
-  } else {
-    menuReleaseStartMs = 0;
-  }
-}
-
-inline bool menuCanAcceptInput() {
-  if (menuActionLocked) {
-    return false;
-  }
-  if (millis() - menuLastActionMs < menuCooldownMs) {
-    return false;
-  }
-  return true;
-}
-
-inline bool menuButtonPressed(buttonName button) {
-  if (!(buttons[button].pressed && !buttons[button].lastPressed)) {
-    return false;
-  }
-
-  updateMenuInputGate();
-  if (!menuCanAcceptInput()) {
-    return false;
-  }
-
-  menuLastActionMs = millis();
-  menuActionLocked = true;
-  return true;
-}
-
-inline void applySettingsFromMenu() {
-  winScore = winScoreSetting;
-
-  switch (difficultySetting) {
-    case 0:
-      computerSpeed = 1;
-      computerAimError = 50;
-      break;
-    case 1:
-      computerSpeed = 2;
-      computerAimError = 28;
-      break;
-    default:
-      computerSpeed = 2;
-      computerAimError = 12;
-      break;
-  }
-
-  switch (ballSpeedSetting) {
-    case 0:
-      maxBallSpeed = 5;
-      break;
-    case 1:
-      maxBallSpeed = 7;
-      break;
-    default:
-      maxBallSpeed = 9;
-      break;
-  }
-}
-
-inline void decreaseSelectedSetting() {
-  switch (selectedMenuItem) {
-    case 0:
-      difficultySetting = max(0, difficultySetting - 1);
-      break;
-    case 1:
-      winScoreSetting = max(3, winScoreSetting - 1);
-      break;
-    case 2:
-      ballSpeedSetting = max(0, ballSpeedSetting - 1);
-      break;
-  }
-}
-
-inline void increaseSelectedSetting() {
-  switch (selectedMenuItem) {
-    case 0:
-      difficultySetting = min(2, difficultySetting + 1);
-      break;
-    case 1:
-      winScoreSetting = min(10, winScoreSetting + 1);
-      break;
-    case 2:
-      ballSpeedSetting = min(2, ballSpeedSetting + 1);
-      break;
-  }
-}
-
-inline void drawSlider(int x, int y, int width, int value, int minValue, int maxValue, bool selected) {
-  uint16_t trackColor = selected ? TFT_DARKGREY : TFT_NAVY;
-  uint16_t fillColor = selected ? TFT_YELLOW : TFT_WHITE;
-
-  tft.drawRect(x, y, width, 14, TFT_WHITE);
-  tft.fillRect(x + 1, y + 1, width - 2, 12, trackColor);
-  int fillWidth = map(value - minValue, 0, maxValue - minValue, 0, width - 4);
-  if (fillWidth > 0) {
-    tft.fillRect(x + 2, y + 3, fillWidth, 8, fillColor);
-  }
-}
-
-inline void drawSettingsMenu() {
-  tft.fillScreen(menuBackgroundColor);
-
-  tft.setTextColor(TFT_WHITE, menuBackgroundColor);
-  tft.setTextSize(2);
-  tft.setCursor(72, 16);
-  tft.print("PONG SETUP");
-
-  const int labelX = 24;
-  const int sliderX = 24;
-  const int sliderWidth = 180;
-  const int valueX = 230;
-  int rowY = 58;
-  const int rowStep = 52;
-
-  for (int i = 0; i < menuItemCount; i++) {
-    bool selected = i == selectedMenuItem;
-    uint16_t labelColor = selected ? TFT_YELLOW : TFT_WHITE;
-
-    tft.setTextColor(labelColor, menuBackgroundColor);
-    tft.setTextSize(1);
-    tft.setCursor(labelX, rowY);
-    switch (i) {
-      case 0:
-        tft.print("Difficulty");
-        drawSlider(sliderX, rowY + 14, sliderWidth, difficultySetting, 0, 2, selected);
-        tft.setCursor(valueX, rowY + 16);
-        tft.print(difficultyLabels[difficultySetting]);
-        break;
-      case 1:
-        tft.print("Win Score");
-        drawSlider(sliderX, rowY + 14, sliderWidth, winScoreSetting, 3, 10, selected);
-        tft.setCursor(valueX, rowY + 16);
-        tft.print(winScoreSetting);
-        break;
-      case 2:
-        tft.print("Ball Speed");
-        drawSlider(sliderX, rowY + 14, sliderWidth, ballSpeedSetting, 0, 2, selected);
-        tft.setCursor(valueX, rowY + 16);
-        tft.print(ballSpeedLabels[ballSpeedSetting]);
-        break;
-    }
-
-    rowY += rowStep;
-  }
-
-  tft.setTextColor(TFT_DARKGREY, menuBackgroundColor);
-  tft.setTextSize(1);
-  tft.setCursor(24, 210);
-  tft.print("UP/DOWN select LEFT/RIGHT adjust");
-  tft.setCursor(24, 222);
-  tft.print("Release button between each press");
-  tft.setCursor(24, 234);
-  tft.print("START to play");
-}
-
-inline void processSettingsMenu() {
-  bool changed = false;
-  if (menuButtonPressed(Up)) {
-    selectedMenuItem = (selectedMenuItem + menuItemCount - 1) % menuItemCount;
-    SoundManager::play(SoundManager::SOUND_MENU_MOVE);
-    changed = true;
-  }
-  if (menuButtonPressed(Down)) {
-    selectedMenuItem = (selectedMenuItem + 1) % menuItemCount;
-    SoundManager::play(SoundManager::SOUND_MENU_MOVE);
-    changed = true;
-  }
-  if (menuButtonPressed(Left)) {
-    decreaseSelectedSetting();
-    SoundManager::play(SoundManager::SOUND_MENU_MOVE);
-    changed = true;
-  }
-  if (menuButtonPressed(Right)) {
-    increaseSelectedSetting();
-    SoundManager::play(SoundManager::SOUND_MENU_MOVE);
-    changed = true;
-  }
-  if (menuButtonPressed(Start) || menuButtonPressed(Enter)) {
-    applySettingsFromMenu();
-    SoundManager::play(SoundManager::SOUND_MENU_SELECT);
-    onSettingsMenu = false;
-    inPongGame = true;
-    startNewMatch();
-    return;
-  }
-
-  updateMenuInputGate();
-  if (changed || menuNeedsRedraw) {
-    drawSettingsMenu();
-    menuNeedsRedraw = false;
-  }
-}
-
-inline void startNewMatch() {
-  tft.fillScreen(backgroundColor);
-  courtDrawn = false;
-  gameOver = false;
-  gamePaused = false;
-  quitConfirm = false;
-  resumeCountdownActive = false;
-  byeImageDrawn = false;
-  playerScore = 0;
-  computerScore = 0;
-  lastPlayerScore = -1;
-  lastComputerScore = -1;
-  servePending = false;
-  soundPlaying = false;
-  playerY = screenCenterY - paddleHeight / 2;
-  computerY = screenCenterY - paddleHeight / 2;
-  playerOldY = -1;
-  computerOldY = -1;
-  oldBallX = -999;
-  oldBallY = -999;
-  computerMoveFrame = 0;
-  drawCourt();
-  drawPaddle(playerX, playerY, TFT_WHITE);
-  drawPaddle(computerX, computerY, TFT_WHITE);
-  serveBall(true);
-}
-
-inline void resetToTitle() {
-  tft.fillScreen(backgroundColor);
-  startImageDrawn = false;
-  onStartScreen = true;
-  inPongGame = false;
-  gameOver = false;
-  gamePaused = false;
-  quitConfirm = false;
-  launcherExit = true;
-}
-
-inline void togglePause() {
-  gamePaused = !gamePaused;
-  if (gamePaused) {
-    SoundManager::play(SoundManager::SOUND_MENU_BACK);
-    drawPauseOverlay();
-  } else {
-    clearPauseOverlay();
-    startResumeCountdown();
-  }
-}
-
-inline void drawPauseOverlay() {
-  tft.fillRect(80, 80, 160, 60, TFT_BLACK);
-  tft.drawRect(80, 80, 160, 60, TFT_WHITE);
-  tft.setTextColor(TFT_WHITE);
-  tft.setTextSize(2);
-  tft.setCursor(120, 95);
-  tft.print("PAUSED");
-  tft.setTextSize(1);
-  tft.setCursor(95, 120);
-  tft.print("Press A to Resume");
-}
-
-inline void clearPauseOverlay() {
-  redrawActiveGame();
-}
-
-inline void startResumeCountdown() {
-  resumeCountdownActive = true;
-  resumeCountdownValue = 3;
-  resumeCountdownLastMs = millis();
-  resumeCountdownBoxDrawn = false;
-  drawResumeCountdown();
-}
-
-inline bool updateResumeCountdown() {
-  if (!resumeCountdownActive) return false;
-
-  unsigned long now = millis();
-  if (now - resumeCountdownLastMs >= 1000) {
-    resumeCountdownLastMs = now;
-    resumeCountdownValue--;
-    if (resumeCountdownValue <= 0) {
       resumeCountdownActive = false;
-      redrawActiveGame();
-      return false;
-    }
-    drawResumeCountdown();
-    SoundManager::play(SoundManager::SOUND_SCORE_TALLY); // Resume countdown sound clip
-  }
-  return true;
-}
-
-inline void drawResumeCountdown() {
-  if (!resumeCountdownBoxDrawn) {
-    tft.fillRect(110, 80, 100, 60, TFT_BLACK);
-    tft.drawRect(110, 80, 100, 60, TFT_WHITE);
-    resumeCountdownBoxDrawn = true;
-  } else {
-    tft.fillRect(111, 81, 98, 58, TFT_BLACK);
-  }
-  tft.setTextColor(TFT_YELLOW);
-  tft.setTextSize(3);
-  tft.setCursor(150, 98);
-  tft.print(resumeCountdownValue);
-}
-
-inline void drawQuitOverlay() {
-  tft.fillRect(60, 70, 200, 80, TFT_BLACK);
-  tft.drawRect(60, 70, 200, 80, TFT_WHITE);
-  tft.setTextColor(TFT_WHITE);
-  tft.setTextSize(1);
-  tft.setCursor(85, 85);
-  tft.print("QUIT TO LAUNCHER?");
-  tft.setCursor(80, 110);
-  tft.setTextColor(TFT_GREEN);
-  tft.print("ENTER -> Confirm");
-  tft.setCursor(80, 125);
-  tft.setTextColor(TFT_RED);
-  tft.print("B     -> Cancel");
-}
-
-inline void cancelQuitOverlay() {
-  quitConfirm = false;
-  redrawActiveGame();
-}
-
-inline void redrawActiveGame() {
-  tft.fillScreen(backgroundColor);
-  courtDrawn = false;
-  drawCourt();
-  playerOldY = -1;
-  computerOldY = -1;
-  drawPaddle(playerX, playerY, TFT_WHITE);
-  drawPaddle(computerX, computerY, TFT_WHITE);
-  oldBallX = -999;
-  oldBallY = -999;
-  if (!servePending) {
-    tft.fillRect(ballX, ballY, ballSize, ballSize, TFT_WHITE);
-  }
-  lastPlayerScore = -1;
-  lastComputerScore = -1;
-  drawScore();
-}
-
-inline void drawCourt() {
-  if (courtDrawn) return;
-  tft.drawRect(0, 0, maxX + 1, maxY + 1, TFT_WHITE);
-  for (int y = 0; y < maxY; y += 12) {
-    tft.fillRect(screenCenterX - 1, y + 3, 2, 6, TFT_WHITE);
-  }
-  courtDrawn = true;
-}
-
-inline void redrawCenterLineInRect(int rx, int ry, int rw, int rh) {
-  int cx = screenCenterX - 1;
-  if (cx + 2 < rx || cx > rx + rw) return;
-  int startY = max(ry, 0);
-  int endY = min(ry + rh, maxY);
-  for (int y = startY; y < endY; y++) {
-    int rem = y % 12;
-    if (rem >= 3 && rem < 9) {
-      tft.drawFastHLine(cx, y, 2, TFT_WHITE);
-    }
-  }
-}
-
-inline void clearBallArea(int x, int y) {
-  tft.fillRect(x, y, ballSize, ballSize, backgroundColor);
-  redrawCenterLineInRect(x, y, ballSize, ballSize);
-}
-
-inline void clearBallTrail(int fromX, int fromY, int toX, int toY) {
-  if (fromX == toX && fromY == toY) return;
-  clearBallArea(fromX, fromY);
-}
-
-inline void drawPaddle(int x, int y, uint16_t color) {
-  int oldY = (x == playerX) ? playerOldY : computerOldY;
-  if (oldY == y) return;
-
-  if (oldY != -1) {
-    if (y > oldY) {
-      tft.fillRect(x, oldY, paddleWidth, y - oldY, backgroundColor);
+      gamePaused = true;
     } else {
-      tft.fillRect(x, y + paddleHeight, paddleWidth, oldY - y, backgroundColor);
+      gamePaused = !gamePaused;
+      if (!gamePaused) {
+        resumeCountdownActive = true;
+        resumeCountdownVal = 3;
+        resumeCountdownMs = now;
+        SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
+      } else {
+        SoundManager::play(SoundManager::SOUND_MENU_BACK);
+      }
     }
   }
-  tft.fillRect(x, y, paddleWidth, paddleHeight, color);
 
-  if (x == playerX) playerOldY = y;
-  else computerOldY = y;
-}
-
-inline void processPlayerMovement() {
-  int newY = playerY;
-  if (buttons[Up].pressed) newY -= playerSpeed;
-  if (buttons[Down].pressed) newY += playerSpeed;
-  newY = constrain(newY, 1, maxY - paddleHeight - 1);
-  if (newY != playerY) {
-    playerY = newY;
-    drawPaddle(playerX, playerY, TFT_WHITE);
-  }
-}
-
-inline int predictBallYAtX(int targetX) {
-  if (ballVelX <= 0) return screenCenterY;
-  int tempX = ballX;
-  int tempY = ballY;
-  int tempVelY = ballVelY;
-  while (tempX < targetX) {
-    tempX += ballVelX;
-    tempY += tempVelY;
-    if (tempY <= 1) {
-      tempY = 1;
-      tempVelY = -tempVelY;
-    } else if (tempY >= maxY - ballSize - 1) {
-      tempY = maxY - ballSize - 1;
-      tempVelY = -tempVelY;
+  if (resumeCountdownActive) {
+    if (now - resumeCountdownMs >= 1000) {
+      resumeCountdownMs = now;
+      resumeCountdownVal--;
+      if (resumeCountdownVal <= 0) resumeCountdownActive = false;
+      else SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
     }
-  }
-  return tempY;
-}
-
-inline void processComputerMovement() {
-  computerMoveFrame++;
-  static int targetY = screenCenterY;
-  if (computerMoveFrame % 10 == 0) {
-    if (ballVelX > 0 && ballX > screenCenterX) {
-      int predictedY = predictBallYAtX(computerX);
-      int error = random(-computerAimError, computerAimError + 1);
-      targetY = predictedY + error - paddleHeight / 2;
-    } else {
-      targetY = ballY - paddleHeight / 2 + random(-15, 16);
-    }
-  }
-  int currentCenter = computerY + paddleHeight / 2;
-  int desiredCenter = targetY + paddleHeight / 2;
-  int newY = computerY;
-  if (abs(currentCenter - desiredCenter) > 4) {
-    if (currentCenter < desiredCenter) newY += computerSpeed;
-    else newY -= computerSpeed;
-  }
-  newY = constrain(newY, 1, maxY - paddleHeight - 1);
-  if (newY != computerY) {
-    computerY = newY;
-    drawPaddle(computerX, computerY, TFT_WHITE);
-  }
-}
-
-inline bool rectsOverlap(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) {
-  return (ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by);
-}
-
-inline void handlePaddleHit(int paddleX, int paddleY, bool isLeftPaddle) {
-  startCollisionSound();
-  ballVelX = -ballVelX;
-  if (isLeftPaddle) {
-    ballX = paddleX + paddleWidth + 1;
-  } else {
-    ballX = paddleX - ballSize - 1;
-  }
-  int paddleCenter = paddleY + paddleHeight / 2;
-  int ballCenter = ballY + ballSize / 2;
-  int hitOffset = ballCenter - paddleCenter;
-  ballVelY = hitOffset / 5;
-  if (ballVelY == 0) ballVelY = (random(0, 2) == 0) ? 1 : -1;
-  if (abs(ballVelX) < maxBallSpeed) {
-    ballVelX += (ballVelX > 0) ? 1 : -1;
-  }
-}
-
-inline void processBallMovement() {
-  int newX = ballX + ballVelX;
-  int newY = ballY + ballVelY;
-
-  if (newY <= 1) {
-    newY = 1;
-    ballVelY = -ballVelY;
-    startCollisionSound();
-  } else if (newY >= maxY - ballSize - 1) {
-    newY = maxY - ballSize - 1;
-    ballVelY = -ballVelY;
-    startCollisionSound();
-  }
-
-  if (rectsOverlap(newX, newY, ballSize, ballSize, playerX, playerY, paddleWidth, paddleHeight)) {
-    handlePaddleHit(playerX, playerY, true);
-    newX = ballX;
-    newY = ballY;
-  } else if (rectsOverlap(newX, newY, ballSize, ballSize, computerX, computerY, paddleWidth, paddleHeight)) {
-    handlePaddleHit(computerX, computerY, false);
-    newX = ballX;
-    newY = ballY;
-  }
-
-  if (newX < 0) {
-    computerScore++;
-    if (computerScore >= winScore) endGame();
-    else scheduleServe(true);
-    return;
-  } else if (newX > maxX - ballSize) {
-    playerScore++;
-    if (playerScore >= winScore) endGame();
-    else scheduleServe(false);
+    if (now - lastFrameMs >= 33) { lastFrameMs = now; renderGame(); }
+    updateButtons();
+    delay(6);
     return;
   }
 
-  if (oldBallX != -999 && oldBallY != -999) {
-    clearBallTrail(oldBallX, oldBallY, newX, newY);
-  }
-
-  ballX = newX;
-  ballY = newY;
-  tft.fillRect(ballX, ballY, ballSize, ballSize, TFT_WHITE);
-  oldBallX = ballX;
-  oldBallY = ballY;
-}
-
-inline void scheduleServe(bool towardRight) {
-  if (oldBallX != -999 && oldBallY != -999) {
-    clearBallArea(oldBallX, oldBallY);
-  }
-  servePending = true;
-  pendingServeTowardRight = towardRight;
-  serveDelayStartMs = millis();
-}
-
-inline void updateServeDelay() {
-  if (!servePending) return;
-  if (millis() - serveDelayStartMs >= serveDelayMs) {
-    serveBall(pendingServeTowardRight);
-  }
-}
-
-inline void serveBall(bool towardRight) {
-  servePending = false;
-  ballX = screenCenterX - ballSize / 2;
-  ballY = screenCenterY - ballSize / 2;
-  oldBallX = -999;
-  oldBallY = -999;
-  ballVelX = towardRight ? minBallSpeed : -minBallSpeed;
-  ballVelY = (random(0, 2) == 0) ? 2 : -2;
-  tft.fillRect(ballX, ballY, ballSize, ballSize, TFT_WHITE);
-}
-
-inline void drawScore() {
-  if (playerScore == lastPlayerScore && computerScore == lastComputerScore) return;
-
-  tft.setTextSize(2);
-  if (playerScore != lastPlayerScore) {
-    tft.fillRect(screenCenterX - 50, 10, 40, 24, backgroundColor); // Prevent artifact ghosting
-    tft.setTextColor(TFT_WHITE);
-    tft.setCursor(screenCenterX - 40, 15);
-    tft.print(playerScore);
-    lastPlayerScore = playerScore;
-  }
-  if (computerScore != lastComputerScore) {
-    tft.fillRect(screenCenterX + 15, 10, 40, 24, backgroundColor); // Prevent artifact ghosting
-    tft.setTextColor(TFT_WHITE);
-    tft.setCursor(screenCenterX + 25, 15);
-    tft.print(computerScore);
-    lastComputerScore = computerScore;
-  }
-}
-
-inline void endGame() {
-  if (oldBallX != -999 && oldBallY != -999) {
-    clearBallArea(oldBallX, oldBallY);
-  }
-  gameOver = true;
-  inPongGame = false;
-  playerWonGame = (playerScore >= winScore);
-  computerWonGame = (computerScore >= winScore);
-  gameOverOverlayDrawn = false;
-
-  // Sound Engine routing for Match Ending
-  if (playerWonGame) {
-    SoundManager::play(SoundManager::SOUND_GAME_START); // Match victory tune
-  } else {
-    SoundManager::play(SoundManager::SOUND_GAME_OVER);  // Match defeat tune
-  }
-}
-
-inline void displayStartImage() {
-  if (startImageDrawn) return;
-  tft.fillScreen(TFT_BLACK);
-  tft.setTextColor(TFT_GREEN);
-  tft.setTextSize(3);
-  tft.setCursor(110, 60);
-  tft.print("PONG");
-  tft.setTextColor(TFT_WHITE);
-  tft.setTextSize(1);
-  tft.setCursor(95, 130);
-  tft.print("Press START Button");
-  startImageDrawn = true;
-}
-
-inline void displayByeImage() {
-  if (byeImageDrawn) return;
-  tft.fillScreen(TFT_BLACK);
-  byeImageDrawn = true;
-}
-
-inline void drawGameOverOverlay() {
-  if (gameOverOverlayDrawn) return;
-
-  tft.fillRect(30, 40, 260, 160, TFT_BLACK);
-  tft.drawRect(30, 40, 260, 160, TFT_WHITE);
-  tft.setTextColor(TFT_WHITE);
-  tft.setTextSize(2);
-  tft.setCursor(92, 55);
-  tft.print("MATCH OVER");
-
-  tft.setTextSize(1);
-  tft.setCursor(100, 100);
-  tft.print("Final Score:");
-  tft.setCursor(110, 120);
-  tft.print("Player:   ");
-  tft.print(playerScore);
-  tft.setCursor(110, 135);
-  tft.print("Computer: ");
-  tft.print(computerScore);
-
-  tft.setTextSize(2);
-  if (playerWonGame) {
-    tft.setCursor(118, 170);
-    tft.setTextColor(TFT_GREEN);
-    tft.print("YOU WIN!");
-  } else if (computerWonGame) {
-    tft.setCursor(110, 170);
-    tft.setTextColor(TFT_RED);
-    tft.print("YOU LOSE");
-  } else {
-    tft.setCursor(128, 170);
-    tft.print("TIE GAME");
-  }
-
-  tft.setTextColor(TFT_DARKGREY);
-  tft.setTextSize(1);
-  tft.setCursor(75, 212);
-  tft.print("Press START to return");
-
-  gameOverOverlayDrawn = true;
-}
-
-inline void displayGameOverScreen() {
-  displayByeImage();
-  drawGameOverOverlay();
-}
-
-inline void startCollisionSound() {
-  soundPlaying = true;
-  soundSampleIndex = 0;
-  lastSoundSampleUs = micros();
-}
-
-inline void updateCollisionSound() {
-  if (!soundPlaying) {
+  if (gamePaused) {
+    if (now - lastFrameMs >= 33) { lastFrameMs = now; renderGame(); }
+    updateButtons();
+    delay(6);
     return;
   }
 
-  unsigned long now = micros();
-  while (soundPlaying && now - lastSoundSampleUs >= soundSampleIntervalUs) {
-    if (soundSampleIndex >= hitPaddleSampleCount) {
-      dacWrite(dacPin, 0);
-      soundPlaying = false;
-      break;
+  if (now - lastFrameMs >= FRAME_MS) {
+    lastFrameMs = now;
+
+    // Player paddle
+    if (buttons[Up].pressed)   playerY = max(4.0f, playerY - 4.0f);
+    if (buttons[Down].pressed) playerY = min((float)(SCREEN_H - PADDLE_H - 4), playerY + 4.0f);
+
+    // CPU paddle
+    aiTick++;
+    if (aiTick % 8 == 0) {
+      if (ballVX > 0 && ballX > SCREEN_W * 0.35f) {
+        cpuTargetY = predictBallY() + random(-cpuAimError, cpuAimError + 1) - PADDLE_H * 0.5f;
+      } else {
+        cpuTargetY = (SCREEN_H - PADDLE_H) * 0.5f + random(-14, 15);
+      }
+    }
+    float cpuCenter = cpuY + PADDLE_H * 0.5f;
+    float tgtCenter = cpuTargetY + PADDLE_H * 0.5f;
+    if (fabsf(cpuCenter - tgtCenter) > 3.0f) {
+      cpuY += (cpuCenter < tgtCenter) ? cpuSpeed : -cpuSpeed;
+      cpuY = constrain(cpuY, 4.0f, (float)(SCREEN_H - PADDLE_H - 4));
     }
 
-    // Simple synthesized square wave clip sequence logic
-    uint8_t sampleValue = 0;
-    if (soundSampleIndex < 400) {
-      sampleValue = ((soundSampleIndex / 16) % 2 == 0) ? 90 : 20;
-    } else if (soundSampleIndex < 800) {
-      sampleValue = ((soundSampleIndex / 22) % 2 == 0) ? 70 : 30;
+    if (servePending) {
+      if (now - serveStartMs >= 600) {
+        servePending = false;
+        resetBall(serveRight);
+      }
     } else {
-      sampleValue = ((soundSampleIndex / 30) % 2 == 0) ? 50 : 35;
+      for (int i = 3; i > 0; i--) { trailX[i] = trailX[i - 1]; trailY[i] = trailY[i - 1]; }
+      trailX[0] = ballX; trailY[0] = ballY;
+
+      ballX += ballVX;
+      ballY += ballVY;
+
+      // Top / bottom wall bounce
+      if (ballY - BALL_R <= 3) {
+        ballY = 3 + BALL_R;
+        ballVY = fabsf(ballVY);
+        SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+      } else if (ballY + BALL_R >= SCREEN_H - 3) {
+        ballY = SCREEN_H - 3 - BALL_R;
+        ballVY = -fabsf(ballVY);
+        SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+      }
+
+      // Player paddle hit
+      if (ballVX < 0 && ballX - BALL_R <= PLAYER_X + PADDLE_W && ballX + BALL_R >= PLAYER_X &&
+          ballY + BALL_R >= playerY && ballY - BALL_R <= playerY + PADDLE_H) {
+        ballX = PLAYER_X + PADDLE_W + BALL_R + 1;
+        float rel = ((ballY - (playerY + PADDLE_H * 0.5f)) / (PADDLE_H * 0.5f));
+        ballVX = min(maxBallSpeed, fabsf(ballVX) + 0.35f);
+        ballVY = constrain(rel * 4.5f, -4.5f, 4.5f);
+        if (fabsf(ballVY) < 0.6f) ballVY = (ballVY >= 0 ? 0.8f : -0.8f);
+        rallyCount++;
+        if (rallyCount > bestRally) bestRally = rallyCount;
+        SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
+      }
+
+      // CPU paddle hit
+      if (ballVX > 0 && ballX + BALL_R >= CPU_X && ballX - BALL_R <= CPU_X + PADDLE_W &&
+          ballY + BALL_R >= cpuY && ballY - BALL_R <= cpuY + PADDLE_H) {
+        ballX = CPU_X - BALL_R - 1;
+        float rel = ((ballY - (cpuY + PADDLE_H * 0.5f)) / (PADDLE_H * 0.5f));
+        ballVX = -min(maxBallSpeed, fabsf(ballVX) + 0.35f);
+        ballVY = constrain(rel * 4.5f, -4.5f, 4.5f);
+        if (fabsf(ballVY) < 0.6f) ballVY = (ballVY >= 0 ? 0.8f : -0.8f);
+        rallyCount++;
+        if (rallyCount > bestRally) bestRally = rallyCount;
+        SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
+      }
+
+      // Scoring
+      auto checkMatchEnd = [&]() {
+        if (playerScore >= winScoreSetting || cpuScore >= winScoreSetting) {
+          gameOver = true;
+          if (playerScore >= winScoreSetting) {
+            unsigned long pts = (unsigned long)(playerScore - cpuScore) * 100UL + (unsigned long)bestRally * 25UL + (unsigned long)(diffSetting + 1) * 100UL;
+            savedRank = HighScoreManager::saveScore("pong", pts);
+            loadBestScore();
+            SoundManager::play(SoundManager::SOUND_LEVEL_COMPLETE);
+          } else {
+            SoundManager::play(SoundManager::SOUND_GAME_OVER);
+          }
+        }
+      };
+
+      if (ballX < -BALL_R) {
+        cpuScore++;
+        SoundManager::play(SoundManager::SOUND_PLAYER_HURT);
+        checkMatchEnd();
+        if (!gameOver) { servePending = true; serveRight = true; serveStartMs = now; }
+      } else if (ballX > SCREEN_W + BALL_R) {
+        playerScore++;
+        SoundManager::play(SoundManager::SOUND_COIN);
+        checkMatchEnd();
+        if (!gameOver) { servePending = true; serveRight = false; serveStartMs = now; }
+      }
     }
 
-    dacWrite(dacPin, sampleValue);
-    soundSampleIndex++;
-    lastSoundSampleUs += soundSampleIntervalUs;
+    renderGame();
   }
+
+  updateButtons();
+  delay(4);
 }
+
 } // namespace PongGame

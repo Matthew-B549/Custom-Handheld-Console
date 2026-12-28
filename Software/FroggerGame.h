@@ -1,397 +1,565 @@
 #pragma once
 #include <Arduino.h>
-#include <SD.h>                  // <-- Add SD library
 #include "ButtonDefinitions.h"
-#include "HighScoreManager.h"    // <-- Add HighScoreManager
-#include "SoundManager.h"        // <-- Integrated SoundManager
+#include "HighScoreManager.h"
+#include "SoundManager.h"
+
+extern TFT_eSPI menuTft;
+extern TFT_eSprite animSprite;
 
 namespace FroggerGame {
-const int sdChipSelect = 5;      // <-- Add your SD CS pin (same as Tetris)
-TFT_eSPI tft = TFT_eSPI();
-TFT_eSprite spr = TFT_eSprite(&tft);
-const int maxX = 319;
-const int maxY = 239;
-bool launcherExit = false, onMenu = true, gameOver = false, quitConfirm = false, won = false, needsDraw = true;
-bool endScreenShown = false;     // <-- Add tracker to prevent rapid SD writing
-int frogX = 152, frogY = 216, score = 0, lives = 3;
-int carX[8], carY[8], carSpeed[8];
-int prevFrogX = 152, prevFrogY = 216, prevCarX[8], prevCarY[8];
-bool gamePaused = false;
-bool pauseScreenDrawn = false;
-bool resumeCountdownActive = false;
-int resumeCountdownValue = 0;
-unsigned long resumeCountdownLastMs = 0;
-bool resumeCountdownBoxDrawn = false;
-unsigned long lastFrame = 0, lastDebounce = 0;
-const unsigned long debounceMs = 160;
 
-bool shouldExitToLauncher() {
-  return launcherExit;
-}
-void scanButtons() {
+inline bool launcherExit = false;
+inline bool shouldExitToLauncher() { return launcherExit; }
+
+inline const int SCREEN_W = 320;
+inline const int SCREEN_H = 240;
+inline const int HUD_H = 16;
+
+// 12 rows of 18px each from y=18..234:
+// row 0 (y=18): Home pads (5 lily pads)
+// rows 1..4 (y=36..90): River with logs
+// row 5 (y=108): Safe grass median
+// rows 6..10 (y=126..198): 5 highway lanes with vehicles
+// row 11 (y=216): Start grass bank
+inline const int ROW_H = 18;
+inline const int TOP_Y = 18;
+inline const int NUM_ROWS = 12;
+
+struct LaneObj {
+  float x;
+  int w;
+  uint16_t color;
+};
+
+struct Lane {
+  int row;
+  bool isRiver;
+  float speed;
+  int count;
+  LaneObj objs[3];
+};
+
+inline Lane lanes[9]; // 4 river + 5 road
+inline bool homeFilled[5];
+inline const int HOME_X[5] = { 28, 92, 156, 220, 284 };
+
+// ===================== STATE =====================
+inline float frogX = 160;
+inline int frogRow = 11;
+inline int highestRowReached = 11;
+inline int score = 0;
+inline unsigned long bestScore = 0;
+inline int savedRank = 0;
+inline int lives = 3;
+inline int level = 1;
+
+inline bool onMenu = true;
+inline bool gameOver = false;
+inline bool quitConfirm = false;
+inline bool gamePaused = false;
+inline bool resumeCountdownActive = false;
+inline int resumeCountdownVal = 0;
+inline unsigned long resumeCountdownMs = 0;
+
+inline unsigned long lastFrameMs = 0;
+inline unsigned long lastDebounceMs = 0;
+inline unsigned long lastHopMs = 0;
+inline const unsigned long FRAME_MS = 33;
+inline const unsigned long DEBOUNCE_MS = 140;
+
+// ===================== INPUT =====================
+inline void scanButtons() {
   for (int i = 0; i < buttonCount; i++) buttons[i].pressed = !digitalRead(buttons[i].pin);
 }
-bool tapped(buttonName b) {
-  return buttons[b].pressed && !buttons[b].lastPressed;
-}
-void updateButtons() {
+inline bool tapped(buttonName b) { return buttons[b].pressed && !buttons[b].lastPressed; }
+inline void updateButtons() {
   for (int i = 0; i < buttonCount; i++) buttons[i].lastPressed = buttons[i].pressed;
 }
-void drawPauseOverlay();
-void drawResumeCountdown();
-void startResumeCountdown();
-bool updateResumeCountdown();
 
-void resetCars() {
-  for (int i = 0; i < 8; i++) {
-    carY[i] = 54 + i * 18;
-    carX[i] = random(0, 280);
-    carSpeed[i] = random(2, 6);
-    if (i % 2 == 0) carSpeed[i] = -carSpeed[i];
-    prevCarX[i] = carX[i];
-    prevCarY[i] = carY[i];
+// ===================== HELPERS =====================
+inline void loadBestScore() {
+  unsigned long scores[HighScoreManager::MAX_SCORES];
+  int cnt = HighScoreManager::loadScores("frogger", scores);
+  bestScore = (cnt > 0) ? scores[0] : 0;
+}
+
+inline void resetFrog() {
+  frogX = 160;
+  frogRow = 11;
+  highestRowReached = 11;
+}
+
+inline void initLanes() {
+  float mult = 1.0f + min(level - 1, 6) * 0.16f;
+  // River lanes (rows 1..4)
+  const float riverSpds[4] = { 1.3f, -1.7f, 1.1f, -1.5f };
+  const int logLens[4]     = { 68, 52, 76, 56 };
+  const int logCnts[4]     = { 2, 3, 2, 3 };
+  for (int i = 0; i < 4; i++) {
+    lanes[i].row = 1 + i;
+    lanes[i].isRiver = true;
+    lanes[i].speed = riverSpds[i] * mult;
+    lanes[i].count = logCnts[i];
+    int spacing = SCREEN_W / logCnts[i];
+    for (int k = 0; k < logCnts[i]; k++) {
+      lanes[i].objs[k] = { (float)(k * spacing + random(0, 20)), logLens[i], 0x8200 }; // Wood brown
+    }
+  }
+  // Road lanes (rows 6..10)
+  const float roadSpds[5]  = { -2.2f, 1.6f, -1.9f, 2.5f, -1.4f };
+  const int carLens[5]     = { 38, 24, 28, 22, 42 };
+  const int carCnts[5]     = { 2, 3, 2, 2, 2 };
+  const uint16_t carCols[5]= { TFT_CYAN, TFT_RED, TFT_YELLOW, TFT_MAGENTA, TFT_ORANGE };
+  for (int i = 0; i < 5; i++) {
+    lanes[4 + i].row = 6 + i;
+    lanes[4 + i].isRiver = false;
+    lanes[4 + i].speed = roadSpds[i] * mult;
+    lanes[4 + i].count = carCnts[i];
+    int spacing = SCREEN_W / carCnts[i];
+    for (int k = 0; k < carCnts[i]; k++) {
+      lanes[4 + i].objs[k] = { (float)(k * spacing + random(0, 20)), carLens[i], carCols[i] };
+    }
   }
 }
-void drawMenu() {
-  spr.fillSprite(TFT_BLACK);
-  spr.setTextColor(TFT_GREEN, TFT_BLACK);
-  spr.setTextSize(3);
-  spr.setCursor(80, 40);
-  spr.print("FROGGER");
-  spr.setTextColor(TFT_WHITE, TFT_BLACK);
-  spr.setTextSize(1);
-  spr.setCursor(60, 100);
-  spr.print("D-PAD / JOYSTICK to move");
-  spr.setCursor(60, 118);
-  spr.print("Cross the road safely!");
-  spr.setCursor(60, 136);
-  spr.print("B asks to quit");
-  spr.setTextSize(2);
-  spr.setCursor(60, 190);
-  spr.print("START TO PLAY");
-}
-void resetGame() {
-  gameOver = false;
-  endScreenShown = false;        // <-- Reset tracker on new game
-  quitConfirm = false;
-  won = false;
-  gamePaused = false;
-  pauseScreenDrawn = false;
-  resumeCountdownBoxDrawn = false;
-  resumeCountdownActive = false;
-  needsDraw = true;
-  frogX = 152;
-  frogY = 216;
+
+inline void resetGame() {
   score = 0;
+  savedRank = 0;
   lives = 3;
-  resetCars();
-  lastFrame = millis();
-
-  SoundManager::play(SoundManager::SOUND_GAME_START); // Play start melody
-}
-void drawQuit() {
-  spr.fillRect(54, 76, 212, 88, TFT_BLACK);
-  spr.drawRect(52, 74, 216, 92, TFT_YELLOW);
-  spr.setTextColor(TFT_YELLOW, TFT_BLACK);
-  spr.setTextSize(2);
-  spr.setCursor(104, 96);
-  spr.print("QUIT?");
-  spr.setTextColor(TFT_WHITE, TFT_BLACK);
-  spr.setTextSize(1);
-  spr.setCursor(88, 132);
-  spr.print("ENTER quits   B cancels");
-}
-void returnToMenu() {
-  launcherExit = true;
+  level = 1;
+  for (int i = 0; i < 5; i++) homeFilled[i] = false;
+  gameOver = false;
+  quitConfirm = false;
   gamePaused = false;
-  pauseScreenDrawn = false;
-  resumeCountdownBoxDrawn = false;
   resumeCountdownActive = false;
+  loadBestScore();
+  initLanes();
+  resetFrog();
+  SoundManager::play(SoundManager::SOUND_GAME_START);
 }
-void drawFrame() {
-  if (needsDraw) {
-    spr.fillSprite(TFT_BLACK);
-    needsDraw = false;
+
+inline void killFrog() {
+  lives--;
+  SoundManager::play(SoundManager::SOUND_PLAYER_HURT);
+  if (lives <= 0) {
+    gameOver = true;
+    savedRank = HighScoreManager::saveScore("frogger", score);
+    loadBestScore();
+    SoundManager::play(SoundManager::SOUND_GAME_OVER);
   } else {
-    spr.fillRect(prevFrogX - 2, prevFrogY - 2, 16, 16, TFT_BLACK);
-    for (int i = 0; i < 8; i++) {
-      spr.fillRect(prevCarX[i] - 2, prevCarY[i] - 2, 20, 14, TFT_BLACK);
+    resetFrog();
+  }
+}
+
+// ===================== RENDERING =====================
+inline void drawFrog(int cx, int cy) {
+  // Body
+  animSprite.fillRoundRect(cx - 6, cy - 6, 12, 12, 3, TFT_GREEN);
+  // Legs
+  animSprite.fillRect(cx - 8, cy - 5, 2, 4, 0x05E0);
+  animSprite.fillRect(cx + 6, cy - 5, 2, 4, 0x05E0);
+  animSprite.fillRect(cx - 8, cy + 2, 2, 4, 0x05E0);
+  animSprite.fillRect(cx + 6, cy + 2, 2, 4, 0x05E0);
+  // Eyes
+  animSprite.fillRect(cx - 4, cy - 5, 2, 2, TFT_YELLOW);
+  animSprite.fillRect(cx + 2, cy - 5, 2, 2, TFT_YELLOW);
+}
+
+inline void drawMenu() {
+  animSprite.fillSprite(TFT_BLACK);
+  animSprite.drawRect(10, 10, SCREEN_W - 20, SCREEN_H - 20, TFT_GREEN);
+
+  animSprite.setTextColor(TFT_GREEN, TFT_BLACK);
+  animSprite.setTextSize(3);
+  animSprite.setCursor(92, 28);
+  animSprite.print("FROGGER");
+
+  drawFrog(160, 82);
+
+  animSprite.setTextSize(1);
+  animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+  animSprite.setCursor(54, 110);
+  animSprite.print("D-PAD : Hop Across Road & River");
+  animSprite.setCursor(54, 126);
+  animSprite.print("Fill all 5 lily pads to advance!");
+  animSprite.setCursor(54, 144);
+  animSprite.print("START : Pause   B: Quit");
+
+  animSprite.setTextSize(2);
+  animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+  animSprite.setCursor(68, 194);
+  animSprite.print("PRESS START");
+  animSprite.pushSprite(0, 0);
+}
+
+inline void renderGame() {
+  animSprite.fillSprite(TFT_BLACK);
+
+  // HUD
+  animSprite.fillRect(0, 0, SCREEN_W, HUD_H, 0x0841);
+  animSprite.setTextSize(1);
+  animSprite.setTextColor(TFT_WHITE, 0x0841);
+  animSprite.setCursor(6, 4);
+  animSprite.print("SCORE:");
+  animSprite.setTextColor(TFT_YELLOW, 0x0841);
+  animSprite.print(score);
+
+  animSprite.setTextColor(TFT_CYAN, 0x0841);
+  animSprite.setCursor(136, 4);
+  animSprite.print("LVL ");
+  animSprite.print(level);
+
+  animSprite.setTextColor(TFT_GREEN, 0x0841);
+  animSprite.setCursor(246, 4);
+  animSprite.print("LIVES:");
+  animSprite.print(lives);
+
+  // Home bank (row 0)
+  animSprite.fillRect(0, TOP_Y, SCREEN_W, ROW_H, 0x0320);
+  for (int i = 0; i < 5; i++) {
+    int hx = HOME_X[i];
+    animSprite.fillRect(hx - 14, TOP_Y + 2, 28, ROW_H - 3, 0x0015); // Water alcove
+    if (homeFilled[i]) {
+      drawFrog(hx, TOP_Y + ROW_H / 2);
+    } else {
+      animSprite.fillCircle(hx, TOP_Y + ROW_H / 2, 6, 0x04A0);
     }
   }
-  spr.fillRect(0, 20, 320, 16, TFT_DARKGREEN);
-  spr.fillRect(0, 198, 320, 38, TFT_DARKGREEN);
-  for (int i = 0; i < 8; i++) {
-    uint16_t color = (i % 2 == 0) ? TFT_RED : TFT_YELLOW;
-    spr.fillRect(carX[i], carY[i], 16, 10, color);
-    prevCarX[i] = carX[i];
-    prevCarY[i] = carY[i];
-  }
-  spr.fillRect(frogX, frogY, 12, 12, TFT_GREEN);
-  prevFrogX = frogX;
-  prevFrogY = frogY;
-  spr.setTextColor(TFT_WHITE, TFT_BLACK);
-  spr.setTextSize(1);
-  spr.setCursor(8, 6);
-  spr.print("SCORE: ");
-  spr.print(score);
-  spr.setCursor(200, 6);
-  spr.print("LIVES: ");
-  spr.print(lives);
-}
 
-void drawGameOver() {
-  // Initialize SD card and save the score to SD card
-  SD.begin(sdChipSelect);
-  int rank = HighScoreManager::saveScore("frogger", score);
+  // River (rows 1..4)
+  animSprite.fillRect(0, TOP_Y + ROW_H, SCREEN_W, ROW_H * 4, 0x0015);
 
-  // Expanded box height slightly (from 82 to 112) to fit high scores safely
-  spr.fillRect(66, 66, 188, 112, TFT_BLACK);
-  spr.drawRect(64, 64, 192, 116, TFT_RED);
-  
-  spr.setTextColor(TFT_RED, TFT_BLACK);
-  spr.setTextSize(2);
-  spr.setCursor(94, 76);
-  if (won) {
-    spr.setTextColor(TFT_GREEN, TFT_BLACK);
-    spr.print("YOU WIN!");
-  } else {
-    spr.print("GAME OVER");
-  }
-  
-  spr.setTextColor(TFT_YELLOW, TFT_BLACK);
-  spr.setTextSize(1);
-  spr.setCursor(100, 104);
-  spr.print("SCORE: ");
-  spr.print(score);
+  // Safe median (row 5)
+  animSprite.fillRect(0, TOP_Y + ROW_H * 5, SCREEN_W, ROW_H, 0x3A26);
 
-  // Load and display the all-time high score
-  unsigned long highScores[HighScoreManager::MAX_SCORES];
-  int count = HighScoreManager::loadScores("frogger", highScores);
-  if (count > 0) {
-    spr.setCursor(100, 120);
-    spr.setTextColor(TFT_WHITE, TFT_BLACK);
-    spr.print("BEST:  ");
-    spr.print(highScores[0]);
-  }
-
-  // If the player placed on the leaderboard, display their rank
-  if (rank > 0 && rank <= HighScoreManager::MAX_SCORES) {
-    spr.setTextColor(TFT_GREEN, TFT_BLACK);
-    spr.setCursor(100, 136);
-    spr.print("RANK:  #");
-    spr.print(rank);
-    spr.print("!");
-  }
-
-  spr.setTextColor(TFT_WHITE, TFT_BLACK);
-  spr.setTextSize(1);
-  spr.setCursor(102, 156);
-  spr.print("START again");
-}
-
-void drawPauseOverlay() {
-  spr.fillRect(88, 98, 144, 44, TFT_BLACK);
-  spr.drawRect(86, 96, 148, 48, TFT_WHITE);
-  spr.setTextColor(TFT_WHITE, TFT_BLACK);
-  spr.setTextSize(2);
-  spr.setCursor(104, 112);
-  spr.print("PAUSED");
-  pauseScreenDrawn = true;
-}
-void drawResumeCountdown() {
-  int boxW = 132;
-  int boxH = 96;
-  int boxX = (maxX + 1 - boxW) / 2;
-  int boxY = (maxY + 1 - boxH) / 2;
-  if (!resumeCountdownBoxDrawn) {
-    spr.fillRect(boxX, boxY, boxW, boxH, TFT_BLACK);
-    spr.drawRect(boxX, boxY, boxW, boxH, TFT_WHITE);
-    spr.setTextColor(TFT_YELLOW, TFT_BLACK);
-    spr.setTextSize(2);
-    spr.setCursor(boxX + 24, boxY + 12);
-    spr.print("RESUME");
-    spr.setTextColor(TFT_WHITE, TFT_BLACK);
-    spr.setTextSize(1);
-    spr.setCursor(boxX + 28, boxY + 74);
-    spr.print("A to resume");
-    resumeCountdownBoxDrawn = true;
-  }
-  spr.fillRect(boxX + 42, boxY + 34, 48, 30, TFT_BLACK);
-  spr.setTextColor(TFT_YELLOW, TFT_BLACK);
-  spr.setTextSize(4);
-  spr.setCursor(boxX + 50, boxY + 36);
-  spr.print(resumeCountdownValue);
-}
-void startResumeCountdown() {
-  resumeCountdownActive = true;
-  resumeCountdownBoxDrawn = false;
-  resumeCountdownValue = 3;
-  resumeCountdownLastMs = millis();
-  drawResumeCountdown();
-}
-bool updateResumeCountdown() {
-  unsigned long now = millis();
-  if (now - resumeCountdownLastMs >= 1000) {
-    resumeCountdownLastMs += 1000;
-    resumeCountdownValue--;
-    if (resumeCountdownValue <= 0) {
-      resumeCountdownActive = false;
-      resumeCountdownBoxDrawn = false;
-      return false;
+  // Highway (rows 6..10)
+  animSprite.fillRect(0, TOP_Y + ROW_H * 6, SCREEN_W, ROW_H * 5, 0x2104);
+  for (int r = 7; r <= 10; r++) {
+    int ly = TOP_Y + r * ROW_H;
+    for (int x = 0; x < SCREEN_W; x += 24) {
+      animSprite.drawFastHLine(x, ly, 10, 0x6B4D);
     }
-    drawResumeCountdown();
-    SoundManager::play(SoundManager::SOUND_SCORE_TALLY); // Countdown tick
   }
-  return true;
-}
-void setupGame() {
-  launcherExit = false;
-  tft.init();
-  tft.setRotation(3);
-  spr.setColorDepth(8);
-  spr.createSprite(320, 240);
-  randomSeed(esp_random());
-  for (int i = 0; i < buttonCount; i++) pinMode(buttons[i].pin, INPUT_PULLUP);
-  onMenu = true;
-  needsDraw = true;
-}
-void loopGame() {
-  scanButtons();
 
-  // Handle quit confirmation from any state
+  // Start bank (row 11)
+  animSprite.fillRect(0, TOP_Y + ROW_H * 11, SCREEN_W, SCREEN_H - (TOP_Y + ROW_H * 11), 0x0320);
+
+  // Draw logs & vehicles
+  for (int l = 0; l < 9; l++) {
+    int ly = TOP_Y + lanes[l].row * ROW_H;
+    for (int k = 0; k < lanes[l].count; k++) {
+      int ox = (int)lanes[l].objs[k].x;
+      int ow = lanes[l].objs[k].w;
+      if (lanes[l].isRiver) {
+        animSprite.fillRoundRect(ox, ly + 2, ow, ROW_H - 4, 4, lanes[l].objs[k].color);
+        animSprite.drawFastHLine(ox + 4, ly + 5, ow - 8, 0xA300);
+      } else {
+        animSprite.fillRoundRect(ox, ly + 3, ow, ROW_H - 6, 3, lanes[l].objs[k].color);
+        // Windshield & headlights
+        if (lanes[l].speed > 0) {
+          animSprite.fillRect(ox + ow - 7, ly + 5, 4, ROW_H - 10, TFT_CYAN);
+          animSprite.fillRect(ox + ow - 2, ly + 4, 2, 3, TFT_YELLOW);
+          animSprite.fillRect(ox + ow - 2, ly + ROW_H - 7, 2, 3, TFT_YELLOW);
+        } else {
+          animSprite.fillRect(ox + 3, ly + 5, 4, ROW_H - 10, TFT_CYAN);
+          animSprite.fillRect(ox, ly + 4, 2, 3, TFT_YELLOW);
+          animSprite.fillRect(ox, ly + ROW_H - 7, 2, 3, TFT_YELLOW);
+        }
+      }
+    }
+  }
+
+  // Draw frog
+  if (!gameOver) {
+    drawFrog((int)frogX, TOP_Y + frogRow * ROW_H + ROW_H / 2);
+  }
+
+  // Overlays
+  if (gamePaused) {
+    animSprite.fillRect(88, 92, 144, 56, TFT_BLACK);
+    animSprite.drawRect(86, 90, 148, 60, TFT_WHITE);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(124, 102);
+    animSprite.print("PAUSED");
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setTextSize(1);
+    animSprite.setCursor(102, 128);
+    animSprite.print("START to Resume");
+  }
+
+  if (resumeCountdownActive) {
+    animSprite.fillRect(102, 76, 116, 86, TFT_BLACK);
+    animSprite.drawRect(100, 74, 120, 90, TFT_WHITE);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(124, 84);
+    animSprite.print("RESUME");
+    animSprite.setTextSize(4);
+    animSprite.setCursor(148, 114);
+    animSprite.print(resumeCountdownVal);
+  }
+
+  if (gameOver) {
+    animSprite.fillRect(58, 56, 204, 128, TFT_BLACK);
+    animSprite.drawRect(56, 54, 208, 132, TFT_RED);
+    animSprite.setTextColor(TFT_RED, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(106, 66);
+    animSprite.print("GAME OVER");
+    animSprite.setTextSize(1);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setCursor(88, 96);
+    animSprite.print("SCORE: ");
+    animSprite.print(score);
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setCursor(88, 114);
+    animSprite.print("BEST:  ");
+    animSprite.print(bestScore);
+    if (savedRank > 0 && savedRank <= HighScoreManager::MAX_SCORES) {
+      animSprite.setTextColor(TFT_GREEN, TFT_BLACK);
+      animSprite.setCursor(88, 132);
+      animSprite.print("RANK:  #");
+      animSprite.print(savedRank);
+    }
+    animSprite.setTextColor(TFT_CYAN, TFT_BLACK);
+    animSprite.setCursor(88, 158);
+    animSprite.print("START: Play Again");
+  }
+
   if (quitConfirm) {
-    if (tapped(B)) {
+    animSprite.fillRect(54, 76, 212, 88, TFT_BLACK);
+    animSprite.drawRect(52, 74, 216, 92, TFT_YELLOW);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(104, 92);
+    animSprite.print("QUIT GAME?");
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setTextSize(1);
+    animSprite.setCursor(74, 130);
+    animSprite.print("ENTER: Quit   B: Cancel");
+  }
+
+  animSprite.pushSprite(0, 0);
+}
+
+// ===================== LIFECYCLE =====================
+inline void setupGame() {
+  launcherExit = false;
+  menuTft.setRotation(3);
+  menuTft.fillScreen(TFT_BLACK);
+  onMenu = true;
+  gameOver = false;
+  quitConfirm = false;
+  gamePaused = false;
+  resumeCountdownActive = false;
+  lastFrameMs = millis();
+  lastDebounceMs = millis();
+  lastHopMs = millis();
+  loadBestScore();
+}
+
+inline void loopGame() {
+  scanButtons();
+  unsigned long now = millis();
+
+  if (quitConfirm) {
+    if (tapped(B) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
       quitConfirm = false;
-      needsDraw = true;
-      SoundManager::play(SoundManager::SOUND_MENU_BACK); // Cancel quit sound
+      SoundManager::play(SoundManager::SOUND_MENU_BACK);
+    } else if (tapped(Enter) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      SoundManager::play(SoundManager::SOUND_MENU_SELECT);
+      launcherExit = true;
+      updateButtons();
+      return;
     }
-    if (tapped(Enter)) {
-      SoundManager::play(SoundManager::SOUND_MENU_SELECT); // Confirm quit sound
-      returnToMenu();
-    }
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(); }
     updateButtons();
-    delay(10);
+    delay(8);
     return;
   }
 
-  // Check for B button to initiate quit from any state
-  if (tapped(B) && millis() - lastDebounce > debounceMs) {
-    lastDebounce = millis();
+  if (tapped(B) && now - lastDebounceMs > DEBOUNCE_MS) {
+    lastDebounceMs = now;
+    if (onMenu) {
+      SoundManager::play(SoundManager::SOUND_MENU_BACK);
+      launcherExit = true;
+      updateButtons();
+      return;
+    }
     quitConfirm = true;
-    drawQuit();
-    spr.pushSprite(0, 0);
-    SoundManager::play(SoundManager::SOUND_MENU_MOVE); // Prompt open effect
+    SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+    renderGame();
     updateButtons();
+    delay(8);
     return;
   }
 
   if (onMenu) {
-    if (needsDraw) {
-      drawMenu();
-      spr.pushSprite(0, 0);
-      needsDraw = false;
-    }
-    if ((tapped(Start) || tapped(Enter)) && millis() - lastDebounce > debounceMs) {
-      lastDebounce = millis();
+    if ((tapped(Start) || tapped(Enter)) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
       onMenu = false;
       resetGame();
     }
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; drawMenu(); }
     updateButtons();
-    delay(10);
+    delay(8);
     return;
   }
-  if (tapped(A) && millis() - lastDebounce > debounceMs) {
-    lastDebounce = millis();
-    gamePaused = !gamePaused;
-    if (!gamePaused) {
-      pauseScreenDrawn = false;
-      needsDraw = true;
-      startResumeCountdown();
+
+  if (gameOver) {
+    if ((tapped(Start) || tapped(Enter)) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      resetGame();
+    }
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(); }
+    updateButtons();
+    delay(8);
+    return;
+  }
+
+  if (tapped(Start) && now - lastDebounceMs > DEBOUNCE_MS) {
+    lastDebounceMs = now;
+    if (resumeCountdownActive) {
+      resumeCountdownActive = false;
+      gamePaused = true;
     } else {
-      drawPauseOverlay();
-      SoundManager::play(SoundManager::SOUND_MENU_BACK); // Pause audio feedback
-    }
-  }
-  if (resumeCountdownActive) {
-    if (updateResumeCountdown()) {
-      spr.pushSprite(0, 0);
-      updateButtons();
-      delay(10);
-      return;
-    }
-  }
-  if (gamePaused) {
-    if (!pauseScreenDrawn) drawPauseOverlay();
-    spr.pushSprite(0, 0);
-    updateButtons();
-    delay(10);
-    return;
-  }
-  if (gameOver || won) {
-    if (!endScreenShown) {
-      drawGameOver();       // This now saves and builds the frame safely once
-      endScreenShown = true;
-      SoundManager::play(SoundManager::SOUND_GAME_OVER); // Game over / Victory fanfare
-    }
-    if (tapped(Start) || tapped(Enter)) resetGame();
-    spr.pushSprite(0, 0);
-    updateButtons();
-    delay(10);
-    return;
-  }
-  if (millis() - lastDebounce > debounceMs) {
-    bool moved = false;
-    if (tapped(Up)) {
-      frogY -= 18;
-      lastDebounce = millis();
-      score += 10;
-      moved = true;
-    }
-    if (tapped(Down)) {
-      frogY += 18;
-      lastDebounce = millis();
-      moved = true;
-    }
-    if (tapped(Left)) {
-      frogX -= 18;
-      lastDebounce = millis();
-      moved = true;
-    }
-    if (tapped(Right)) {
-      frogX += 18;
-      lastDebounce = millis();
-      moved = true;
-    }
-    if (moved) {
-      SoundManager::play(SoundManager::SOUND_MENU_MOVE); // Hop audio effect
-    }
-  }
-  frogX = constrain(frogX, 8, 312);
-  frogY = constrain(frogY, 20, 224);
-  if (frogY < 36 && !won) {
-    won = true;
-    score += 100;
-    SoundManager::play(SoundManager::SOUND_POWERUP); // Success chime
-  }
-  if (millis() - lastFrame > 32) {
-    lastFrame = millis();
-    for (int i = 0; i < 8; i++) {
-      carX[i] += carSpeed[i];
-      if (carSpeed[i] > 0 && carX[i] > 320) carX[i] = -16;
-      if (carSpeed[i] < 0 && carX[i] < -16) carX[i] = 320;
-      if (frogX + 12 > carX[i] && frogX < carX[i] + 16 && frogY + 12 > carY[i] && frogY < carY[i] + 10) {
-        lives--;
-        frogX = 152;
-        frogY = 216;
-        SoundManager::play(SoundManager::SOUND_PLAYER_HURT); // Crash/Splat noise
-        if (lives <= 0) gameOver = true;
+      gamePaused = !gamePaused;
+      if (!gamePaused) {
+        resumeCountdownActive = true;
+        resumeCountdownVal = 3;
+        resumeCountdownMs = now;
+        SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
+      } else {
+        SoundManager::play(SoundManager::SOUND_MENU_BACK);
       }
     }
-    drawFrame();
-    spr.pushSprite(0, 0);
   }
+
+  if (resumeCountdownActive) {
+    if (now - resumeCountdownMs >= 1000) {
+      resumeCountdownMs = now;
+      resumeCountdownVal--;
+      if (resumeCountdownVal <= 0) resumeCountdownActive = false;
+      else SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
+    }
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(); }
+    updateButtons();
+    delay(8);
+    return;
+  }
+
+  if (gamePaused) {
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(); }
+    updateButtons();
+    delay(8);
+    return;
+  }
+
+  // Responsive hopping
+  if (now - lastHopMs >= 105) {
+    bool hopped = false;
+    if (tapped(Up) && frogRow > 0) {
+      frogRow--;
+      if (frogRow < highestRowReached) {
+        highestRowReached = frogRow;
+        score += 10;
+        if ((unsigned long)score > bestScore) bestScore = score;
+      }
+      hopped = true;
+    } else if (tapped(Down) && frogRow < 11) {
+      frogRow++;
+      hopped = true;
+    } else if (tapped(Left)) {
+      frogX = max(12.0f, frogX - 18.0f);
+      hopped = true;
+    } else if (tapped(Right)) {
+      frogX = min((float)(SCREEN_W - 12), frogX + 18.0f);
+      hopped = true;
+    }
+    if (hopped) {
+      lastHopMs = now;
+      SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+    }
+  }
+
+  if (now - lastFrameMs >= FRAME_MS) {
+    lastFrameMs = now;
+
+    // Move lanes
+    for (int l = 0; l < 9; l++) {
+      for (int k = 0; k < lanes[l].count; k++) {
+        lanes[l].objs[k].x += lanes[l].speed;
+        int ow = lanes[l].objs[k].w;
+        if (lanes[l].speed > 0 && lanes[l].objs[k].x > SCREEN_W) {
+          lanes[l].objs[k].x = -ow;
+        } else if (lanes[l].speed < 0 && lanes[l].objs[k].x + ow < 0) {
+          lanes[l].objs[k].x = SCREEN_W;
+        }
+      }
+    }
+
+    // Check home row
+    if (frogRow == 0) {
+      bool landed = false;
+      for (int i = 0; i < 5; i++) {
+        if (!homeFilled[i] && fabsf(frogX - HOME_X[i]) < 16.0f) {
+          homeFilled[i] = true;
+          landed = true;
+          score += 100;
+          if ((unsigned long)score > bestScore) bestScore = score;
+          SoundManager::play(SoundManager::SOUND_COIN);
+          break;
+        }
+      }
+      if (!landed) {
+        killFrog();
+      } else {
+        bool allFull = true;
+        for (int i = 0; i < 5; i++) if (!homeFilled[i]) allFull = false;
+        if (allFull) {
+          level++;
+          score += 250;
+          if ((unsigned long)score > bestScore) bestScore = score;
+          for (int i = 0; i < 5; i++) homeFilled[i] = false;
+          initLanes();
+          SoundManager::play(SoundManager::SOUND_LEVEL_COMPLETE);
+        }
+        resetFrog();
+      }
+    } else if (frogRow >= 1 && frogRow <= 4) {
+      // River: must be on a log
+      Lane& lane = lanes[frogRow - 1];
+      bool onLog = false;
+      for (int k = 0; k < lane.count; k++) {
+        if (frogX >= lane.objs[k].x - 2 && frogX <= lane.objs[k].x + lane.objs[k].w + 2) {
+          onLog = true;
+          frogX += lane.speed;
+          break;
+        }
+      }
+      if (!onLog || frogX < 4 || frogX > SCREEN_W - 4) {
+        killFrog();
+      }
+    } else if (frogRow >= 6 && frogRow <= 10) {
+      // Highway: avoid cars
+      Lane& lane = lanes[4 + (frogRow - 6)];
+      for (int k = 0; k < lane.count; k++) {
+        if (frogX + 5 > lane.objs[k].x && frogX - 5 < lane.objs[k].x + lane.objs[k].w) {
+          killFrog();
+          break;
+        }
+      }
+    }
+
+    renderGame();
+  }
+
   updateButtons();
-  delay(8);
+  delay(6);
 }
 
-}  // namespace FroggerGame
+} // namespace FroggerGame

@@ -1,950 +1,658 @@
 #pragma once
 #include <Arduino.h>
 #include <math.h>
-#include <SD.h>                  // <-- Add SD library
 #include "ButtonDefinitions.h"
-#include "HighScoreManager.h"    // <-- Add HighScoreManager
-
+#include "HighScoreManager.h"
 #include "SoundManager.h"
+
+extern TFT_eSPI menuTft;
+extern TFT_eSprite animSprite;
 
 namespace GalagaGame {
 
-const int sdChipSelect = 5;      // <-- Add your SD CS pin (same as Tetris)
-TFT_eSPI tft = TFT_eSPI();
-const int maxX = 319;
-const int maxY = 239;
-bool launcherExit = false;
+inline bool launcherExit = false;
+inline bool shouldExitToLauncher() { return launcherExit; }
 
-bool shouldExitToLauncher() {
-  return launcherExit;
-}
+inline const int SCREEN_W = 320;
+inline const int SCREEN_H = 240;
+inline const int HUD_H = 16;
+inline const int SHIP_Y = 218;
 
-// ===================== CONSTANTS =====================
-const int shipY = 210;
-const int shipW = 14;
-const int shipH = 12;
-const int enemyW = 14;
-const int enemyH = 12;
-const int bulletW = 3;
-const int bulletH = 8;
-const int enemyBulletW = 3;
-const int enemyBulletH = 6;
+// ===================== ENTITIES =====================
+inline const int FORM_COLS = 6;
+inline const int FORM_ROWS = 4;
+inline const int TOTAL_ENEMIES = FORM_COLS * FORM_ROWS;
 
-const int formationCols = 5;
-const int formationRows = 4;
-const int totalEnemies = formationCols * formationRows;
-
-// ===================== ENEMY TYPES =====================
-// 0=basic (green), 1=medium (yellow), 2=advanced (red)
-const int enemyTypes[formationRows][formationCols] = {
-  {2, 1, 0, 1, 2},
-  {1, 0, 0, 0, 1},
-  {0, 0, 0, 0, 0},
-  {0, 0, 0, 0, 0}
-};
-
-// ===================== GAME STATE =====================
-int shipX = 160;
-int prevShipX = 160;
-bool shipCaptured = false;
-int captureTimer = 0;
-bool dualShip = false;
-int dualShipX = 160;
-
-int score = 0;
-int lives = 3;
-int level = 1;
-int bonusCount = 0;
-
-bool onMenu = true;
-bool gameOver = false;
-bool gameWon = false;
-bool quitConfirm = false;
-bool gamePaused = false;
-bool pauseScreenDrawn = false;
-bool resumeCountdownActive = false;
-int resumeCountdownValue = 0;
-unsigned long resumeCountdownLastMs = 0;
-bool resumeCountdownBoxDrawn = false;
-int lastDrawnCountdownValue = -1;
-bool needsDraw = true;
-bool invincible = false;
-unsigned long invincibleUntil = 0;
-const unsigned long invincibleDuration = 2000;
-bool endScreenShown = false;     // <-- Add tracker to prevent rapid SD writing
-
-unsigned long lastDebounce = 0;
-const unsigned long debounceMs = 160;
-
-// ===================== ENEMY FORMATION =====================
 struct Enemy {
-  int x, y;
-  int homeX, homeY;
-  int type;
+  float x, y;
+  float homeX, homeY;
+  int type;   // 0=bee (green, 1hp), 1=butterfly (yellow, 1hp), 2=boss (red, 2hp)
+  int hp;
   bool alive;
-  bool inFormation;
   bool diving;
-  int diveTimer;
-  int diveDirX;
-  int diveDirY;
-  int prevX, prevY;
-  bool prevAlive;
+  float divePhase;
+  float diveTargetX;
+  float diveSpeed;
 };
 
-Enemy enemies[totalEnemies];
-
-int formationCenterX = 160;
-int formationY = 30;
-int formationDir = 1;
-unsigned long lastFormationMove = 0;
-const int formationMoveInterval = 600;
-
-// ===================== BULLETS =====================
-int bulletX = -1, bulletY = -1;
-int prevBulletX = -1, prevBulletY = -1;
-
-const int maxEnemyBullets = 4;
-int enemyBulletX[maxEnemyBullets];
-int enemyBulletY[maxEnemyBullets];
-bool enemyBulletActive[maxEnemyBullets];
-int prevEnemyBulletX[maxEnemyBullets];
-int prevEnemyBulletY[maxEnemyBullets];
-bool prevEnemyBulletActive[maxEnemyBullets];
-
-unsigned long lastEnemyShot = 0;
-const int enemyShotInterval = 1200;
-
-// ===================== STARS =====================
-struct Star {
-  int x, y;
-  int speed;
-  uint16_t color;
-  int prevX, prevY;
-};
-Star stars[120];
-
-void initStars() {
-  for (int i = 0; i < 120; i++) {
-    stars[i].x = random(0, 320);
-    stars[i].y = random(0, 240);
-    stars[i].speed = random(1, 4);
-    stars[i].prevX = stars[i].x;
-    stars[i].prevY = stars[i].y;
-    // Random star colors: white, light blue, light yellow
-    int c = random(0, 5);
-    if (c == 0) stars[i].color = TFT_WHITE;
-    else if (c == 1) stars[i].color = TFT_LIGHTGREY;
-    else if (c == 2) stars[i].color = TFT_CYAN;
-    else if (c == 3) stars[i].color = TFT_YELLOW;
-    else stars[i].color = TFT_SKYBLUE;
-  }
-}
-
-void updateStars() {
-  for (int i = 0; i < 120; i++) {
-    stars[i].prevX = stars[i].x;
-    stars[i].prevY = stars[i].y;
-    stars[i].y += stars[i].speed;
-    if (stars[i].y > 239) {
-      stars[i].y = 0;
-      stars[i].x = random(0, 320);
-      stars[i].speed = random(1, 4);
-    }
-  }
-}
-
-void drawStars() {
-  for (int i = 0; i < 120; i++) {
-    // Erase old position
-    tft.drawPixel(stars[i].prevX, stars[i].prevY, TFT_BLACK);
-    // Draw new position
-    tft.drawPixel(stars[i].x, stars[i].y, stars[i].color);
-  }
-}
-
-// ===================== BUTTONS =====================
-void scanButtons() {
-  for (int i = 0; i < buttonCount; i++) {
-    buttons[i].pressed = !digitalRead(buttons[i].pin);
-  }
-}
-
-bool tapped(buttonName b) {
-  return buttons[b].pressed && !buttons[b].lastPressed;
-}
-
-void updateButtons() {
-  for (int i = 0; i < buttonCount; i++) {
-    buttons[i].lastPressed = buttons[i].pressed;
-  }
-}
-
-// ===================== DRAWING =====================
-void drawShip(int x, bool captured) {
-  if (captured) {
-    // Draw captured ship (upside down, attached to enemy)
-    tft.fillTriangle(x, shipY, x - 6, shipY + 10, x + 6, shipY + 10, TFT_RED);
-    tft.fillRect(x - 2, shipY - 4, 4, 4, TFT_RED);
-    return;
-  }
-  // Original Galaga-style ship (Fighter)
-  // Main body - wider at bottom, pointed at top
-  tft.fillTriangle(x, shipY - 10, x - 8, shipY + 2, x + 8, shipY + 2, TFT_GREEN);
-  // Wings
-  tft.fillTriangle(x - 8, shipY, x - 14, shipY + 4, x - 8, shipY + 4, TFT_GREEN);
-  tft.fillTriangle(x + 8, shipY, x + 14, shipY + 4, x + 8, shipY + 4, TFT_GREEN);
-  // Wing tips
-  tft.fillRect(x - 15, shipY + 4, 3, 2, TFT_RED);
-  tft.fillRect(x + 12, shipY + 4, 3, 2, TFT_RED);
-  // Cockpit
-  tft.fillCircle(x, shipY - 4, 3, TFT_CYAN);
-  // Cockpit highlight
-  tft.drawPixel(x - 1, shipY - 5, TFT_WHITE);
-  // Engine glow
-  tft.fillRect(x - 3, shipY + 2, 6, 3, TFT_YELLOW);
-  tft.fillRect(x - 1, shipY + 5, 2, 2, TFT_RED);
-}
-
-void drawEnemy(int x, int y, int type) {
-  uint16_t color;
-  if (type == 0) color = TFT_GREEN;
-  else if (type == 1) color = TFT_YELLOW;
-  else color = TFT_RED;
-
-  // Body
-  tft.fillRoundRect(x - 7, y - 6, 14, 12, 3, color);
-  // Wings
-  tft.fillTriangle(x - 7, y, x - 12, y + 4, x - 7, y + 4, color);
-  tft.fillTriangle(x + 7, y, x + 12, y + 4, x + 7, y + 4, color);
-  // Eyes
-  tft.fillCircle(x - 3, y - 2, 2, TFT_WHITE);
-  tft.fillCircle(x + 3, y - 2, 2, TFT_WHITE);
-  tft.fillCircle(x - 3, y - 2, 1, TFT_BLACK);
-  tft.fillCircle(x + 3, y - 2, 1, TFT_BLACK);
-  // Antenna
-  tft.drawPixel(x - 2, y - 7, color);
-  tft.drawPixel(x + 2, y - 7, color);
-}
-
-void drawBullet(int x, int y) {
-  tft.fillRect(x - 1, y, 3, 8, TFT_YELLOW);
-}
-
-void drawEnemyBullet(int x, int y) {
-  tft.fillRect(x - 1, y, 3, 6, TFT_RED);
-}
-
-void drawHud() {
-  tft.fillRect(0, 0, 320, 12, TFT_BLACK);
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setTextSize(1);
-  tft.setCursor(4, 3);
-  tft.print("SCORE ");
-  tft.print(score);
-  tft.setCursor(140, 3);
-  tft.print("LVL ");
-  tft.print(level);
-  tft.setCursor(240, 3);
-  tft.print("LIVES ");
-  tft.print(lives);
-}
-
-void drawMenu() {
-  tft.fillScreen(TFT_BLACK);
-  tft.setTextColor(TFT_CYAN, TFT_BLACK);
-  tft.setTextSize(3);
-  tft.setCursor(60, 30);
-  tft.print("GALAGA");
-
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setTextSize(1);
-  tft.setCursor(50, 90);
-  tft.print("LEFT/RIGHT to move");
-  tft.setCursor(50, 108);
-  tft.print("A or ENTER to shoot");
-  tft.setCursor(50, 126);
-  tft.print("A to pause, B to quit");
-
-  tft.setTextSize(2);
-  tft.setTextColor(TFT_GREEN, TFT_BLACK);
-  tft.setCursor(64, 180);
-  tft.print("START TO PLAY");
-}
-
-void drawQuit() {
-  tft.fillRect(54, 76, 212, 88, TFT_BLACK);
-  tft.drawRect(52, 74, 216, 92, TFT_YELLOW);
-  tft.setTextColor(TFT_YELLOW, TFT_BLACK);
-  tft.setTextSize(2);
-  tft.setCursor(104, 96);
-  tft.print("QUIT?");
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setTextSize(1);
-  tft.setCursor(88, 132);
-  tft.print("ENTER quits   B cancels");
-}
-
-void drawPauseOverlay() {
-  tft.fillRect(88, 98, 144, 44, TFT_BLACK);
-  tft.drawRect(86, 96, 148, 48, TFT_WHITE);
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setTextSize(2);
-  tft.setCursor(104, 112);
-  tft.print("PAUSED");
-  pauseScreenDrawn = true;
-}
-
-void drawResumeCountdown() {
-  int boxW = 132;
-  int boxH = 96;
-  int boxX = (maxX + 1 - boxW) / 2;
-  int boxY = (maxY + 1 - boxH) / 2;
-
-  if (!resumeCountdownBoxDrawn) {
-    tft.fillRect(boxX, boxY, boxW, boxH, TFT_BLACK);
-    tft.drawRect(boxX, boxY, boxW, boxH, TFT_WHITE);
-    tft.setTextColor(TFT_YELLOW, TFT_BLACK);
-    tft.setTextSize(2);
-    tft.setCursor(boxX + 24, boxY + 12);
-    tft.print("RESUME");
-    tft.setTextColor(TFT_WHITE, TFT_BLACK);
-    tft.setTextSize(1);
-    tft.setCursor(boxX + 28, boxY + 74);
-    tft.print("A to resume");
-    resumeCountdownBoxDrawn = true;
-    lastDrawnCountdownValue = -1;
-  }
-
-  // Only redraw the number if it changed
-  if (resumeCountdownValue != lastDrawnCountdownValue) {
-    tft.fillRect(boxX + 42, boxY + 34, 48, 30, TFT_BLACK);
-    tft.setTextColor(TFT_YELLOW, TFT_BLACK);
-    tft.setTextSize(4);
-    tft.setCursor(boxX + 50, boxY + 36);
-    tft.print(resumeCountdownValue);
-    lastDrawnCountdownValue = resumeCountdownValue;
-  }
-}
-
-void startResumeCountdown() {
-  resumeCountdownActive = true;
-  resumeCountdownBoxDrawn = false;
-  resumeCountdownValue = 3;
-  lastDrawnCountdownValue = -1;
-  resumeCountdownLastMs = millis();
-  drawResumeCountdown();
-}
-
-bool updateResumeCountdown() {
-  unsigned long now = millis();
-  if (now - resumeCountdownLastMs >= 1000) {
-    resumeCountdownLastMs += 1000;
-    resumeCountdownValue--;
-    if (resumeCountdownValue <= 0) {
-      resumeCountdownActive = false;
-      resumeCountdownBoxDrawn = false;
-      lastDrawnCountdownValue = -1;
-      return false;
-    }
-  }
-
-  drawResumeCountdown();
-  return true;
-}
-
-// ===================== CONFETTI =====================
-struct Confetti {
-  int x, y;
-  int vx, vy;
-  uint16_t color;
-  int life;
+struct Bullet {
+  float x, y, vx, vy;
   bool active;
 };
-Confetti confetti[40];
-unsigned long lastConfettiSpawn = 0;
 
-void initConfetti() {
-  for (int i = 0; i < 40; i++) {
-    confetti[i].active = false;
+struct Particle {
+  float x, y, vx, vy;
+  uint16_t color;
+  int life;
+};
+
+struct Star {
+  int x, y, spd;
+  uint16_t color;
+};
+
+inline Enemy enemies[TOTAL_ENEMIES];
+inline const int MAX_PLAYER_BULLETS = 3;
+inline const int MAX_ENEMY_BULLETS = 6;
+inline const int MAX_PARTICLES = 30;
+inline const int NUM_STARS = 48;
+
+inline Bullet pBullets[MAX_PLAYER_BULLETS];
+inline Bullet eBullets[MAX_ENEMY_BULLETS];
+inline Particle particles[MAX_PARTICLES];
+inline Star stars[NUM_STARS];
+inline int particleCount = 0;
+
+// ===================== STATE =====================
+inline float shipX = 160;
+inline int score = 0;
+inline unsigned long bestScore = 0;
+inline int savedRank = 0;
+inline int lives = 3;
+inline int wave = 1;
+inline float formOffsetX = 0;
+inline float formDir = 1.0f;
+
+inline bool onMenu = true;
+inline bool gameOver = false;
+inline bool quitConfirm = false;
+inline bool gamePaused = false;
+inline bool resumeCountdownActive = false;
+inline int resumeCountdownVal = 0;
+inline unsigned long resumeCountdownMs = 0;
+inline unsigned long invulnUntil = 0;
+inline unsigned long waveBannerUntil = 0;
+
+inline unsigned long lastFrameMs = 0;
+inline unsigned long lastDebounceMs = 0;
+inline unsigned long lastShotMs = 0;
+inline unsigned long lastEnemyShotMs = 0;
+inline unsigned long lastDiveMs = 0;
+inline const unsigned long FRAME_MS = 33;
+inline const unsigned long DEBOUNCE_MS = 150;
+inline int animTick = 0;
+
+// ===================== INPUT =====================
+inline void scanButtons() {
+  for (int i = 0; i < buttonCount; i++) buttons[i].pressed = !digitalRead(buttons[i].pin);
+}
+inline bool tapped(buttonName b) { return buttons[b].pressed && !buttons[b].lastPressed; }
+inline void updateButtons() {
+  for (int i = 0; i < buttonCount; i++) buttons[i].lastPressed = buttons[i].pressed;
+}
+
+// ===================== HELPERS =====================
+inline void loadBestScore() {
+  unsigned long scores[HighScoreManager::MAX_SCORES];
+  int cnt = HighScoreManager::loadScores("galaga", scores);
+  bestScore = (cnt > 0) ? scores[0] : 0;
+}
+
+inline void initStars() {
+  for (int i = 0; i < NUM_STARS; i++) {
+    stars[i].x = random(0, SCREEN_W);
+    stars[i].y = random(HUD_H, SCREEN_H);
+    stars[i].spd = random(1, 4);
+    int c = random(0, 4);
+    stars[i].color = (c == 0) ? TFT_WHITE : (c == 1) ? TFT_CYAN : (c == 2) ? TFT_YELLOW : TFT_DARKGREY;
   }
 }
 
-void spawnConfetti() {
-  for (int i = 0; i < 40; i++) {
-    if (!confetti[i].active) {
-      confetti[i].x = random(0, 320);
-      confetti[i].y = random(0, 80);
-      confetti[i].vx = random(-2, 3);
-      confetti[i].vy = random(1, 4);
-      int c = random(0, 7);
-      uint16_t colors[] = {TFT_RED, TFT_GREEN, TFT_BLUE, TFT_YELLOW, TFT_CYAN, TFT_MAGENTA, TFT_ORANGE};
-      confetti[i].color = colors[c];
-      confetti[i].life = random(30, 80);
-      confetti[i].active = true;
-      break;
-    }
+inline void spawnExplosion(float x, float y, uint16_t c1, uint16_t c2) {
+  for (int i = 0; i < 10 && particleCount < MAX_PARTICLES; i++) {
+    float a = random(0, 360) * 0.0174533f;
+    float s = 1.0f + random(0, 22) / 10.0f;
+    particles[particleCount++] = { x, y, cosf(a) * s, sinf(a) * s, (i % 2 == 0) ? c1 : c2, (int)random(8, 18) };
   }
 }
 
-void updateConfetti() {
-  unsigned long now = millis();
-  if (now - lastConfettiSpawn > 100) {
-    lastConfettiSpawn = now;
-    spawnConfetti();
-  }
-  for (int i = 0; i < 40; i++) {
-    if (confetti[i].active) {
-      // Erase old
-      tft.drawPixel(confetti[i].x, confetti[i].y, TFT_BLACK);
-      // Update
-      confetti[i].x += confetti[i].vx;
-      confetti[i].y += confetti[i].vy;
-      confetti[i].life--;
-      if (confetti[i].life <= 0 || confetti[i].y > 240 || confetti[i].x < 0 || confetti[i].x > 319) {
-        confetti[i].active = false;
-      } else {
-        // Draw new
-        tft.drawPixel(confetti[i].x, confetti[i].y, confetti[i].color);
-      }
-    }
-  }
-}
-
-void drawEnd() {
-  // Initialize SD card and save the score to SD card
-  SD.begin(sdChipSelect);
-  int rank = HighScoreManager::saveScore("galaga", score);
-
-  if (gameWon) {
-    tft.fillRect(66, 66, 188, 112, TFT_BLACK);
-    tft.drawRect(64, 64, 192, 116, TFT_GREEN);
-    tft.drawRect(63, 63, 194, 118, TFT_GREEN);
-    tft.setTextColor(TFT_GREEN, TFT_BLACK);
-    tft.setTextSize(2);
-    tft.setCursor(112, 76);
-    tft.print("YOU WIN");
-  } else {
-    tft.fillRect(66, 66, 188, 112, TFT_BLACK);
-    tft.drawRect(64, 64, 192, 116, TFT_RED);
-    tft.setTextColor(TFT_RED, TFT_BLACK);
-    tft.setTextSize(2);
-    tft.setCursor(94, 76);
-    tft.print("GAME OVER");
-  }
-
-  tft.setTextColor(TFT_YELLOW, TFT_BLACK);
-  tft.setTextSize(1);
-  tft.setCursor(100, 104);
-  tft.print("SCORE: ");
-  tft.print(score);
-
-  // Load and display the all-time high score
-  unsigned long highScores[HighScoreManager::MAX_SCORES];
-  int count = HighScoreManager::loadScores("galaga", highScores);
-  if (count > 0) {
-    tft.setCursor(100, 120);
-    tft.setTextColor(TFT_WHITE, TFT_BLACK);
-    tft.print("BEST:  ");
-    tft.print(highScores[0]);
-  }
-
-  // If the player placed on the leaderboard, display their rank
-  if (rank > 0 && rank <= HighScoreManager::MAX_SCORES) {
-    tft.setTextColor(TFT_GREEN, TFT_BLACK);
-    tft.setCursor(100, 136);
-    tft.print("RANK:  #");
-    tft.print(rank);
-    tft.print("!");
-  }
-
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setTextSize(1);
-  tft.setCursor(102, 156);
-  tft.print("START again");
-}
-
-// ===================== GAME LOGIC =====================
-void initEnemies() {
-  for (int r = 0; r < formationRows; r++) {
-    for (int c = 0; c < formationCols; c++) {
-      int idx = r * formationCols + c;
-      enemies[idx].homeX = formationCenterX + (c - 2) * 30;
-      enemies[idx].homeY = formationY + r * 22;
+inline void initWave() {
+  formOffsetX = 0;
+  formDir = 1.0f;
+  for (int r = 0; r < FORM_ROWS; r++) {
+    for (int c = 0; c < FORM_COLS; c++) {
+      int idx = r * FORM_COLS + c;
+      int type = (r == 0) ? 2 : (r == 1) ? 1 : 0;
+      enemies[idx].homeX = 65.0f + c * 38.0f;
+      enemies[idx].homeY = 36.0f + r * 24.0f;
       enemies[idx].x = enemies[idx].homeX;
       enemies[idx].y = enemies[idx].homeY;
-      enemies[idx].type = enemyTypes[r][c];
+      enemies[idx].type = type;
+      enemies[idx].hp = (type == 2) ? 2 : 1;
       enemies[idx].alive = true;
-      enemies[idx].inFormation = true;
       enemies[idx].diving = false;
-      enemies[idx].diveTimer = 0;
-      enemies[idx].diveDirX = 0;
-      enemies[idx].diveDirY = 0;
-      enemies[idx].prevX = enemies[idx].x;
-      enemies[idx].prevY = enemies[idx].y;
-      enemies[idx].prevAlive = true;
+      enemies[idx].divePhase = 0;
+      enemies[idx].diveTargetX = 160;
+      enemies[idx].diveSpeed = 2.6f + min(wave, 8) * 0.25f;
     }
   }
+  for (int i = 0; i < MAX_ENEMY_BULLETS; i++) eBullets[i].active = false;
+  waveBannerUntil = millis() + 1400;
 }
 
-void resetGame() {
+inline void resetGame() {
+  score = 0;
+  savedRank = 0;
+  lives = 3;
+  wave = 1;
+  shipX = 160;
+  particleCount = 0;
+  for (int i = 0; i < MAX_PLAYER_BULLETS; i++) pBullets[i].active = false;
   gameOver = false;
-  gameWon = false;
   quitConfirm = false;
   gamePaused = false;
-  pauseScreenDrawn = false;
   resumeCountdownActive = false;
-  needsDraw = true;
-  invincible = false;
-  endScreenShown = false;        // <-- Reset tracker on new game
-  shipX = 160;
-  prevShipX = 160;
-  shipCaptured = false;
-  captureTimer = 0;
-  dualShip = false;
-  bulletX = -1;
-  bulletY = -1;
-  prevBulletX = -1;
-  prevBulletY = -1;
-  score = 0;
-  lives = 3;
-  level = 1;
-  bonusCount = 0;
-  formationCenterX = 160;
-  formationDir = 1;
-  lastFormationMove = millis();
-  lastEnemyShot = millis();
-
-  for (int i = 0; i < maxEnemyBullets; i++) {
-    enemyBulletActive[i] = false;
-    enemyBulletX[i] = -1;
-    enemyBulletY[i] = -1;
-    prevEnemyBulletActive[i] = false;
-  }
-
-  initEnemies();
+  invulnUntil = millis() + 1800;
+  lastEnemyShotMs = millis();
+  lastDiveMs = millis();
+  loadBestScore();
   initStars();
-  initConfetti();
-
-  SoundManager::play(SoundManager::SOUND_POWERUP);
-}
-
-void startDive(int idx) {
-  if (!enemies[idx].alive || !enemies[idx].inFormation) return;
-  enemies[idx].inFormation = false;
-  enemies[idx].diving = true;
-  enemies[idx].diveTimer = 0;
-  // Dive towards player's position
-  int dx = shipX - enemies[idx].x;
-  int dy = 220 - enemies[idx].y;
-  // Normalize direction
-  float len = sqrt(dx * dx + dy * dy);
-  if (len > 0) {
-    enemies[idx].diveDirX = (int)(dx / len * 3);
-    enemies[idx].diveDirY = (int)(dy / len * 3);
-    if (enemies[idx].diveDirX == 0) enemies[idx].diveDirX = (dx > 0) ? 1 : -1;
-    if (enemies[idx].diveDirY == 0) enemies[idx].diveDirY = 1;
-  } else {
-    enemies[idx].diveDirX = 0;
-    enemies[idx].diveDirY = 3;
-  }
-}
-
-void updateEnemies() {
-  unsigned long now = millis();
-
-  // Move formation
-  if (now - lastFormationMove > formationMoveInterval) {
-    lastFormationMove = now;
-    bool edge = false;
-    for (int i = 0; i < totalEnemies; i++) {
-      if (enemies[i].alive && enemies[i].inFormation) {
-        if (enemies[i].x < 20 || enemies[i].x > 300) edge = true;
-      }
-    }
-    if (edge) formationDir = -formationDir;
-    for (int i = 0; i < totalEnemies; i++) {
-      if (enemies[i].alive && enemies[i].inFormation) {
-        enemies[i].x += formationDir * 8;
-        enemies[i].homeX = enemies[i].x;
-      }
-    }
-  }
-
-  // Random enemies start diving
-  if (random(0, 100) < 3) {
-    int idx = random(0, totalEnemies);
-    if (enemies[idx].alive && enemies[idx].inFormation) {
-      startDive(idx);
-    }
-  }
-
-  // Update diving enemies
-  for (int i = 0; i < totalEnemies; i++) {
-    if (!enemies[i].alive || !enemies[i].diving) continue;
-
-    enemies[i].x += enemies[i].diveDirX;
-    enemies[i].y += enemies[i].diveDirY;
-    enemies[i].diveTimer++;
-
-    // Check if enemy reached bottom - return to formation
-    if (enemies[i].y > 220) {
-      enemies[i].diving = false;
-      enemies[i].inFormation = true;
-      enemies[i].x = enemies[i].homeX;
-      enemies[i].y = enemies[i].homeY;
-    }
-
-    // Check if enemy can capture ship (generous hitbox)
-    if (!shipCaptured && abs(enemies[i].x - shipX) < 18 && abs(enemies[i].y - shipY) < 16) {
-      shipCaptured = true;
-      captureTimer = 0;
-    }
-  }
-
-  // Enemy shooting
-  if (now - lastEnemyShot > enemyShotInterval) {
-    lastEnemyShot = now;
-    // Find a random alive enemy in formation to shoot
-    int shooters[totalEnemies];
-    int shooterCount = 0;
-    for (int i = 0; i < totalEnemies; i++) {
-      if (enemies[i].alive && enemies[i].inFormation) {
-        shooters[shooterCount++] = i;
-      }
-    }
-    if (shooterCount > 0) {
-      int shooter = shooters[random(0, shooterCount)];
-      for (int b = 0; b < maxEnemyBullets; b++) {
-        if (!enemyBulletActive[b]) {
-          enemyBulletActive[b] = true;
-          enemyBulletX[b] = enemies[shooter].x;
-          enemyBulletY[b] = enemies[shooter].y + 8;
-          break;
-        }
-      }
-    }
-  }
-
-  // Move enemy bullets
-  for (int b = 0; b < maxEnemyBullets; b++) {
-    if (enemyBulletActive[b]) {
-      enemyBulletY[b] += 4;
-      if (enemyBulletY[b] > 240) {
-        enemyBulletActive[b] = false;
-      }
-    }
-  }
-
-  // Check win condition
-  bool anyAlive = false;
-  for (int i = 0; i < totalEnemies; i++) {
-    if (enemies[i].alive) anyAlive = true;
-  }
-  if (!anyAlive) {
-    gameWon = true;
-  }
-}
-
-void respawnPlayer() {
-  shipX = 160;
-  prevShipX = 160;
-  bulletX = -1;
-  bulletY = -1;
-  prevBulletX = -1;
-  prevBulletY = -1;
-  needsDraw = true;
-  invincible = true;
-  invincibleUntil = millis() + invincibleDuration;
-  shipCaptured = false;
-  captureTimer = 0;
-}
-
-void updatePlayer() {
-  // Update invincibility
-  if (invincible && millis() > invincibleUntil) {
-    invincible = false;
-  }
-
-  // Move ship
-  if (buttons[Left].pressed) shipX = max(16, shipX - 4);
-  if (buttons[Right].pressed) shipX = min(304, shipX + 4);
-
-  // Shoot
-  if ((tapped(A) || tapped(Enter)) && bulletY < 0) {
-    bulletX = shipX;
-    bulletY = shipY - 10;
-
-    SoundManager::play(SoundManager::SOUND_LASER);
-  }
-
-  // Move bullet
-  if (bulletY >= 0) {
-    bulletY -= 6;
-    if (bulletY < 0) bulletY = -1;
-  }
-
-  // Check bullet hits - use full bounding box overlap with generous margins
-  if (bulletY >= 0) {
-    for (int i = 0; i < totalEnemies; i++) {
-      if (enemies[i].alive) {
-        // Bullet is 3x8, enemy is 14x12 - check overlap with generous margins
-        int bulletLeft = bulletX - 1;
-        int bulletRight = bulletX + 1;
-        int bulletTop = bulletY;
-        int bulletBottom = bulletY + 8;
-        int enemyLeft = enemies[i].x - 7;
-        int enemyRight = enemies[i].x + 7;
-        int enemyTop = enemies[i].y - 6;
-        int enemyBottom = enemies[i].y + 6;
-        
-        if (bulletRight >= enemyLeft && bulletLeft <= enemyRight &&
-            bulletBottom >= enemyTop && bulletTop <= enemyBottom) {
-          enemies[i].alive = false;
-          enemies[i].inFormation = false;
-          enemies[i].diving = false;
-          bulletY = -1;
-          score += (enemies[i].type == 0) ? 50 : (enemies[i].type == 1) ? 100 : 150;
-          SoundManager::play(SoundManager::SOUND_EXPLOSION);
-          break;
-        }
-      }
-    }
-  }
-
-  // Skip collision checks if invincible
-  if (invincible) return;
-
-  // Check enemy bullet hits player (generous hitbox - ship is 30px wide)
-  for (int b = 0; b < maxEnemyBullets; b++) {
-    if (enemyBulletActive[b] && abs(enemyBulletX[b] - shipX) < 18 && abs(enemyBulletY[b] - shipY) < 14) {
-      enemyBulletActive[b] = false;
-      lives--;
-
-      SoundManager::play(SoundManager::SOUND_COIN);
-
-      if (lives <= 0) {
-        gameOver = true;
-        needsDraw = true;
-      } else {
-        respawnPlayer();
-      }
-    }
-  }
-
-  // Check diving enemy hits player - generous hitbox, enemy also dies on collision
-  for (int i = 0; i < totalEnemies; i++) {
-    if (enemies[i].alive && enemies[i].diving && abs(enemies[i].x - shipX) < 18 && abs(enemies[i].y - shipY) < 16) {
-      // Enemy dies too when crashing into player
-      enemies[i].alive = false;
-      enemies[i].diving = false;
-      enemies[i].inFormation = false;
-      lives--;
-
-      SoundManager::play(SoundManager::SOUND_COIN);
-
-      if (lives <= 0) {
-        gameOver = true;
-        needsDraw = true;
-      } else {
-        respawnPlayer();
-      }
-    }
-  }
+  initWave();
+  SoundManager::play(SoundManager::SOUND_GAME_START);
 }
 
 // ===================== RENDERING =====================
-void erasePreviousFrame() {
-  // Erase ship
-  tft.fillRect(prevShipX - 16, shipY - 12, 33, 20, TFT_BLACK);
+inline void drawShip(int x, int y) {
+  animSprite.fillTriangle(x, y - 10, x - 7, y + 3, x + 7, y + 3, TFT_WHITE);
+  animSprite.fillTriangle(x - 6, y - 1, x - 13, y + 5, x - 6, y + 5, TFT_CYAN);
+  animSprite.fillTriangle(x + 6, y - 1, x + 13, y + 5, x + 6, y + 5, TFT_CYAN);
+  animSprite.fillRect(x - 13, y + 4, 3, 3, TFT_RED);
+  animSprite.fillRect(x + 11, y + 4, 3, 3, TFT_RED);
+  animSprite.fillCircle(x, y - 3, 2, TFT_BLUE);
+  animSprite.fillRect(x - 2, y + 3, 5, 3, (animTick % 2 == 0) ? TFT_YELLOW : TFT_ORANGE);
+}
 
-  // Erase bullet
-  if (prevBulletY >= 0) {
-    tft.fillRect(prevBulletX - 2, prevBulletY - 1, 5, 10, TFT_BLACK);
-  }
+inline void drawEnemy(const Enemy& e) {
+  int x = (int)e.x;
+  int y = (int)e.y;
+  uint16_t col;
+  if (e.type == 2) col = (e.hp == 2) ? TFT_RED : TFT_MAGENTA;
+  else if (e.type == 1) col = TFT_YELLOW;
+  else col = TFT_GREEN;
 
-  // Erase enemies
-  for (int i = 0; i < totalEnemies; i++) {
-    if (enemies[i].prevAlive) {
-      tft.fillRect(enemies[i].prevX - 13, enemies[i].prevY - 8, 27, 18, TFT_BLACK);
-    }
-  }
-
-  // Erase enemy bullets
-  for (int b = 0; b < maxEnemyBullets; b++) {
-    if (prevEnemyBulletActive[b]) {
-      tft.fillRect(prevEnemyBulletX[b] - 2, prevEnemyBulletY[b] - 1, 5, 8, TFT_BLACK);
-    }
+  int wingFlap = ((animTick / 6) % 2 == 0) ? 0 : 2;
+  animSprite.fillRoundRect(x - 6, y - 5, 12, 10, 3, col);
+  animSprite.fillTriangle(x - 6, y - 1, x - 11, y + 3 - wingFlap, x - 6, y + 4, col);
+  animSprite.fillTriangle(x + 6, y - 1, x + 11, y + 3 - wingFlap, x + 6, y + 4, col);
+  animSprite.fillRect(x - 4, y - 2, 2, 2, TFT_WHITE);
+  animSprite.fillRect(x + 2, y - 2, 2, 2, TFT_WHITE);
+  animSprite.drawPixel(x - 3, y - 1, TFT_BLACK);
+  animSprite.drawPixel(x + 3, y - 1, TFT_BLACK);
+  if (e.type == 2) {
+    animSprite.drawFastHLine(x - 4, y - 6, 9, TFT_YELLOW);
   }
 }
 
-void rememberFrame() {
-  prevShipX = shipX;
-  prevBulletX = bulletX;
-  prevBulletY = bulletY;
+inline void drawMenu() {
+  animSprite.fillSprite(TFT_BLACK);
+  for (int i = 0; i < NUM_STARS; i++) animSprite.drawPixel(stars[i].x, stars[i].y, stars[i].color);
+  animSprite.drawRect(10, 10, SCREEN_W - 20, SCREEN_H - 20, TFT_CYAN);
 
-  for (int i = 0; i < totalEnemies; i++) {
-    enemies[i].prevX = enemies[i].x;
-    enemies[i].prevY = enemies[i].y;
-    enemies[i].prevAlive = enemies[i].alive;
-  }
+  animSprite.setTextColor(TFT_CYAN, TFT_BLACK);
+  animSprite.setTextSize(3);
+  animSprite.setCursor(104, 28);
+  animSprite.print("GALAGA");
 
-  for (int b = 0; b < maxEnemyBullets; b++) {
-    prevEnemyBulletX[b] = enemyBulletX[b];
-    prevEnemyBulletY[b] = enemyBulletY[b];
-    prevEnemyBulletActive[b] = enemyBulletActive[b];
-  }
+  drawShip(160, 82);
+
+  animSprite.setTextSize(1);
+  animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+  animSprite.setCursor(64, 110);
+  animSprite.print("LEFT/RIGHT : Move Fighter");
+  animSprite.setCursor(64, 126);
+  animSprite.print("A / ENTER  : Fire Laser");
+  animSprite.setCursor(64, 142);
+  animSprite.print("START      : Pause   B: Quit");
+
+  animSprite.setTextSize(2);
+  animSprite.setTextColor(TFT_GREEN, TFT_BLACK);
+  animSprite.setCursor(68, 194);
+  animSprite.print("PRESS START");
+  animSprite.pushSprite(0, 0);
 }
 
-void drawFrame() {
-  if (needsDraw) {
-    tft.fillScreen(TFT_BLACK);
-    needsDraw = false;
-    // Redraw stars after full screen clear
-    for (int i = 0; i < 120; i++) {
-      tft.drawPixel(stars[i].x, stars[i].y, stars[i].color);
+inline void renderGame(unsigned long now) {
+  animSprite.fillSprite(TFT_BLACK);
+  for (int i = 0; i < NUM_STARS; i++) animSprite.drawPixel(stars[i].x, stars[i].y, stars[i].color);
+
+  // HUD
+  animSprite.fillRect(0, 0, SCREEN_W, HUD_H, 0x0841);
+  animSprite.drawFastHLine(0, HUD_H, SCREEN_W, TFT_DARKGREY);
+  animSprite.setTextSize(1);
+  animSprite.setTextColor(TFT_WHITE, 0x0841);
+  animSprite.setCursor(6, 4);
+  animSprite.print("SCORE:");
+  animSprite.setTextColor(TFT_YELLOW, 0x0841);
+  animSprite.print(score);
+
+  animSprite.setTextColor(TFT_CYAN, 0x0841);
+  animSprite.setCursor(136, 4);
+  animSprite.print("STAGE ");
+  animSprite.print(wave);
+
+  for (int i = 0; i < lives; i++) {
+    int lx = 266 + i * 16;
+    animSprite.fillTriangle(lx, 3, lx - 4, 13, lx + 4, 13, TFT_WHITE);
+  }
+
+  for (int i = 0; i < TOTAL_ENEMIES; i++) {
+    if (enemies[i].alive) drawEnemy(enemies[i]);
+  }
+
+  for (int i = 0; i < MAX_PLAYER_BULLETS; i++) {
+    if (pBullets[i].active) animSprite.fillRect((int)pBullets[i].x - 1, (int)pBullets[i].y, 3, 8, TFT_YELLOW);
+  }
+  for (int i = 0; i < MAX_ENEMY_BULLETS; i++) {
+    if (eBullets[i].active) animSprite.fillCircle((int)eBullets[i].x, (int)eBullets[i].y, 2, TFT_RED);
+  }
+
+  if (!gameOver && (now >= invulnUntil || ((now / 90) % 2 == 0))) {
+    drawShip((int)shipX, SHIP_Y);
+  }
+
+  for (int i = 0; i < particleCount; i++) {
+    animSprite.fillRect((int)particles[i].x, (int)particles[i].y, 2, 2, particles[i].color);
+  }
+
+  if (now < waveBannerUntil && !gameOver && !gamePaused && !quitConfirm) {
+    animSprite.fillRect(102, 108, 116, 24, TFT_BLACK);
+    animSprite.drawRect(102, 108, 116, 24, TFT_CYAN);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(1);
+    animSprite.setCursor(132, 116);
+    animSprite.print("STAGE ");
+    animSprite.print(wave);
+  }
+
+  if (gamePaused) {
+    animSprite.fillRect(88, 92, 144, 56, TFT_BLACK);
+    animSprite.drawRect(86, 90, 148, 60, TFT_WHITE);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(124, 102);
+    animSprite.print("PAUSED");
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setTextSize(1);
+    animSprite.setCursor(102, 128);
+    animSprite.print("START to Resume");
+  }
+
+  if (resumeCountdownActive) {
+    animSprite.fillRect(102, 76, 116, 86, TFT_BLACK);
+    animSprite.drawRect(100, 74, 120, 90, TFT_WHITE);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(124, 84);
+    animSprite.print("RESUME");
+    animSprite.setTextSize(4);
+    animSprite.setCursor(148, 114);
+    animSprite.print(resumeCountdownVal);
+  }
+
+  if (gameOver) {
+    animSprite.fillRect(58, 56, 204, 128, TFT_BLACK);
+    animSprite.drawRect(56, 54, 208, 132, TFT_RED);
+    animSprite.setTextColor(TFT_RED, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(106, 66);
+    animSprite.print("GAME OVER");
+    animSprite.setTextSize(1);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setCursor(88, 96);
+    animSprite.print("SCORE: ");
+    animSprite.print(score);
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setCursor(88, 114);
+    animSprite.print("BEST:  ");
+    animSprite.print(bestScore);
+    if (savedRank > 0 && savedRank <= HighScoreManager::MAX_SCORES) {
+      animSprite.setTextColor(TFT_GREEN, TFT_BLACK);
+      animSprite.setCursor(88, 132);
+      animSprite.print("RANK:  #");
+      animSprite.print(savedRank);
     }
-  } else {
-    erasePreviousFrame();
+    animSprite.setTextColor(TFT_CYAN, TFT_BLACK);
+    animSprite.setCursor(88, 158);
+    animSprite.print("START: Play Again");
   }
 
-  drawStars();
-  drawHud();
-
-  // Draw ship (blink during invincibility)
-  if (!shipCaptured) {
-    if (!invincible || (millis() / 100) % 2 == 0) {
-      drawShip(shipX, false);
-    }
-  }
-
-  // Draw bullet
-  if (bulletY >= 0) {
-    drawBullet(bulletX, bulletY);
-  }
-
-  // Draw enemies
-  for (int i = 0; i < totalEnemies; i++) {
-    if (enemies[i].alive) {
-      drawEnemy(enemies[i].x, enemies[i].y, enemies[i].type);
-    }
-  }
-
-  // Draw enemy bullets
-  for (int b = 0; b < maxEnemyBullets; b++) {
-    if (enemyBulletActive[b]) {
-      drawEnemyBullet(enemyBulletX[b], enemyBulletY[b]);
-    }
-  }
-
-  rememberFrame();
-}
-
-// ===================== SETUP & LOOP =====================
-void setupGame() {
-  launcherExit = false;
-  tft.init();
-  tft.setRotation(3);
-  randomSeed(esp_random());
-  for (int i = 0; i < buttonCount; i++) pinMode(buttons[i].pin, INPUT_PULLUP);
-  onMenu = true;
-  needsDraw = true;
-}
-
-void loopGame() {
-  scanButtons();
-
-  // Handle quit confirmation from any state
   if (quitConfirm) {
-    if (tapped(B)) {
+    animSprite.fillRect(54, 76, 212, 88, TFT_BLACK);
+    animSprite.drawRect(52, 74, 216, 92, TFT_YELLOW);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(104, 92);
+    animSprite.print("QUIT GAME?");
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setTextSize(1);
+    animSprite.setCursor(74, 130);
+    animSprite.print("ENTER: Quit   B: Cancel");
+  }
+
+  animSprite.pushSprite(0, 0);
+}
+
+// ===================== LIFECYCLE =====================
+inline void setupGame() {
+  launcherExit = false;
+  menuTft.setRotation(3);
+  menuTft.fillScreen(TFT_BLACK);
+  onMenu = true;
+  gameOver = false;
+  quitConfirm = false;
+  gamePaused = false;
+  resumeCountdownActive = false;
+  animTick = 0;
+  lastFrameMs = millis();
+  lastDebounceMs = millis();
+  initStars();
+  loadBestScore();
+}
+
+inline void loopGame() {
+  scanButtons();
+  unsigned long now = millis();
+
+  if (quitConfirm) {
+    if (tapped(B) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
       quitConfirm = false;
-      needsDraw = true;
+      SoundManager::play(SoundManager::SOUND_MENU_BACK);
+    } else if (tapped(Enter) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      SoundManager::play(SoundManager::SOUND_MENU_SELECT);
+      launcherExit = true;
+      updateButtons();
+      return;
     }
-    if (tapped(Enter)) launcherExit = true;
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(now); }
     updateButtons();
-    delay(10);
+    delay(8);
     return;
   }
 
-  // Check for B button to initiate quit from any state
-  if (tapped(B) && millis() - lastDebounce > debounceMs) {
-    lastDebounce = millis();
+  if (tapped(B) && now - lastDebounceMs > DEBOUNCE_MS) {
+    lastDebounceMs = now;
+    if (onMenu) {
+      SoundManager::play(SoundManager::SOUND_MENU_BACK);
+      launcherExit = true;
+      updateButtons();
+      return;
+    }
     quitConfirm = true;
-    drawQuit();
+    SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+    renderGame(now);
     updateButtons();
+    delay(8);
     return;
   }
 
   if (onMenu) {
-    if (needsDraw) {
-      drawMenu();
-      needsDraw = false;
-    }
-    if ((tapped(Start) || tapped(Enter)) && millis() - lastDebounce > debounceMs) {
-      lastDebounce = millis();
+    if ((tapped(Start) || tapped(Enter)) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
       onMenu = false;
       resetGame();
     }
+    if (now - lastFrameMs >= FRAME_MS) {
+      lastFrameMs = now;
+      for (int i = 0; i < NUM_STARS; i++) {
+        stars[i].y += stars[i].spd;
+        if (stars[i].y >= SCREEN_H) { stars[i].y = HUD_H; stars[i].x = random(0, SCREEN_W); }
+      }
+      drawMenu();
+    }
     updateButtons();
-    delay(10);
+    delay(8);
     return;
   }
 
-  if (gameOver || gameWon) {
-    if (!endScreenShown) {
-      tft.fillScreen(TFT_BLACK);
-      drawHud();
-      drawEnd();             // This now handles saving and leaderboard display once safely
-      endScreenShown = true;
-    } else if (gameWon) {
-      // Update confetti every frame during win screen for continuous animation
-      updateConfetti();
+  if (gameOver) {
+    if ((tapped(Start) || tapped(Enter)) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      resetGame();
     }
-    if (tapped(Start) || tapped(Enter)) {
-      onMenu = true;
-      needsDraw = true;
-    }
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(now); }
     updateButtons();
-    delay(10);
+    delay(8);
     return;
   }
 
-  if (tapped(A) && millis() - lastDebounce > debounceMs) {
-    lastDebounce = millis();
-    gamePaused = !gamePaused;
-    if (!gamePaused) {
-      pauseScreenDrawn = false;
-      // Redraw the full game screen when unpausing (to clear pause overlay)
-      needsDraw = true;
-      startResumeCountdown();
+  if (tapped(Start) && now - lastDebounceMs > DEBOUNCE_MS) {
+    lastDebounceMs = now;
+    if (resumeCountdownActive) {
+      resumeCountdownActive = false;
+      gamePaused = true;
     } else {
-      drawPauseOverlay();
+      gamePaused = !gamePaused;
+      if (!gamePaused) {
+        resumeCountdownActive = true;
+        resumeCountdownVal = 3;
+        resumeCountdownMs = now;
+        SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
+      } else {
+        SoundManager::play(SoundManager::SOUND_MENU_BACK);
+      }
     }
   }
 
   if (resumeCountdownActive) {
-    if (updateResumeCountdown()) {
-      updateButtons();
-      delay(10);
-      return;
+    if (now - resumeCountdownMs >= 1000) {
+      resumeCountdownMs = now;
+      resumeCountdownVal--;
+      if (resumeCountdownVal <= 0) resumeCountdownActive = false;
+      else SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
     }
-  }
-
-  if (gamePaused) {
-    if (!pauseScreenDrawn) drawPauseOverlay();
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(now); }
     updateButtons();
-    delay(10);
+    delay(8);
     return;
   }
 
-  // Update game logic
-  updateStars();
-  updateEnemies();
-  updatePlayer();
+  if (gamePaused) {
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(now); }
+    updateButtons();
+    delay(8);
+    return;
+  }
 
-  drawFrame();
+  // Shoot (A or Enter)
+  if ((buttons[A].pressed || buttons[Enter].pressed) && now - lastShotMs >= 180) {
+    for (int i = 0; i < MAX_PLAYER_BULLETS; i++) {
+      if (!pBullets[i].active) {
+        pBullets[i] = { shipX, (float)(SHIP_Y - 12), 0, -7.5f, true };
+        lastShotMs = now;
+        SoundManager::play(SoundManager::SOUND_LASER);
+        break;
+      }
+    }
+  }
+
+  if (now - lastFrameMs >= FRAME_MS) {
+    lastFrameMs = now;
+    animTick++;
+
+    // Stars
+    for (int i = 0; i < NUM_STARS; i++) {
+      stars[i].y += stars[i].spd;
+      if (stars[i].y >= SCREEN_H) { stars[i].y = HUD_H; stars[i].x = random(0, SCREEN_W); }
+    }
+
+    // Player move
+    if (buttons[Left].pressed)  shipX = max(16.0f, shipX - 4.5f);
+    if (buttons[Right].pressed) shipX = min((float)(SCREEN_W - 16), shipX + 4.5f);
+
+    // Formation sway
+    formOffsetX += formDir * (0.9f + min(wave, 6) * 0.15f);
+    if (formOffsetX > 36.0f) formDir = -1.0f;
+    if (formOffsetX < -36.0f) formDir = 1.0f;
+
+    // Trigger swoop dives
+    unsigned long diveInterval = max(650UL, 1800UL - (unsigned long)wave * 150UL);
+    if (now > waveBannerUntil && now - lastDiveMs >= diveInterval) {
+      lastDiveMs = now;
+      int cand[TOTAL_ENEMIES], cc = 0;
+      for (int i = 0; i < TOTAL_ENEMIES; i++) {
+        if (enemies[i].alive && !enemies[i].diving) cand[cc++] = i;
+      }
+      if (cc > 0) {
+        int pick = cand[random(0, cc)];
+        enemies[pick].diving = true;
+        enemies[pick].divePhase = 0;
+        enemies[pick].diveTargetX = shipX;
+      }
+    }
+
+    // Enemy shooting
+    unsigned long shotInterval = max(450UL, 1150UL - (unsigned long)wave * 90UL);
+    if (now > waveBannerUntil && now - lastEnemyShotMs >= shotInterval) {
+      lastEnemyShotMs = now;
+      int cand[TOTAL_ENEMIES], cc = 0;
+      for (int i = 0; i < TOTAL_ENEMIES; i++) {
+        if (enemies[i].alive) cand[cc++] = i;
+      }
+      if (cc > 0) {
+        int pick = cand[random(0, cc)];
+        for (int b = 0; b < MAX_ENEMY_BULLETS; b++) {
+          if (!eBullets[b].active) {
+            float dx = shipX - enemies[pick].x;
+            float dy = SHIP_Y - enemies[pick].y;
+            float len = sqrtf(dx * dx + dy * dy);
+            float spd = 3.2f + min(wave, 6) * 0.25f;
+            eBullets[b] = { enemies[pick].x, enemies[pick].y + 6, (len > 1 ? dx / len * spd * 0.45f : 0), spd, true };
+            break;
+          }
+        }
+      }
+    }
+
+    // Update enemies
+    bool anyAlive = false;
+    for (int i = 0; i < TOTAL_ENEMIES; i++) {
+      if (!enemies[i].alive) continue;
+      anyAlive = true;
+      if (!enemies[i].diving) {
+        enemies[i].x = enemies[i].homeX + formOffsetX;
+        enemies[i].y = enemies[i].homeY + sinf(animTick * 0.08f + i * 0.4f) * 2.0f;
+      } else {
+        enemies[i].divePhase += 0.09f;
+        enemies[i].y += enemies[i].diveSpeed;
+        float steer = (enemies[i].diveTargetX - enemies[i].x) * 0.03f;
+        enemies[i].x += steer + sinf(enemies[i].divePhase * 2.2f) * 2.4f;
+        enemies[i].x = constrain(enemies[i].x, 12.0f, (float)(SCREEN_W - 12));
+        if (enemies[i].y > SCREEN_H + 10) {
+          enemies[i].diving = false;
+          enemies[i].x = enemies[i].homeX + formOffsetX;
+          enemies[i].y = HUD_H + 8;
+        }
+      }
+    }
+
+    // Update player bullets
+    for (int b = 0; b < MAX_PLAYER_BULLETS; b++) {
+      if (!pBullets[b].active) continue;
+      pBullets[b].y += pBullets[b].vy;
+      if (pBullets[b].y < HUD_H) { pBullets[b].active = false; continue; }
+      for (int i = 0; i < TOTAL_ENEMIES; i++) {
+        if (!enemies[i].alive) continue;
+        if (fabsf(pBullets[b].x - enemies[i].x) < 11.0f && fabsf(pBullets[b].y - enemies[i].y) < 9.0f) {
+          pBullets[b].active = false;
+          enemies[i].hp--;
+          if (enemies[i].hp <= 0) {
+            enemies[i].alive = false;
+            int pts = (enemies[i].type == 0) ? 50 : (enemies[i].type == 1) ? 100 : 200;
+            if (enemies[i].diving) pts *= 2;
+            score += pts;
+            if ((unsigned long)score > bestScore) bestScore = score;
+            spawnExplosion(enemies[i].x, enemies[i].y, TFT_ORANGE, TFT_YELLOW);
+            SoundManager::play(SoundManager::SOUND_EXPLOSION);
+          } else {
+            SoundManager::play(SoundManager::SOUND_SHIELD_HIT);
+          }
+          break;
+        }
+      }
+    }
+
+    // Update enemy bullets & player collision
+    auto hitPlayer = [&]() {
+      spawnExplosion(shipX, SHIP_Y, TFT_RED, TFT_YELLOW);
+      lives--;
+      shipX = 160;
+      invulnUntil = now + 2200;
+      if (lives <= 0) {
+        gameOver = true;
+        savedRank = HighScoreManager::saveScore("galaga", score);
+        loadBestScore();
+        SoundManager::play(SoundManager::SOUND_GAME_OVER);
+      } else {
+        SoundManager::play(SoundManager::SOUND_PLAYER_HURT);
+      }
+    };
+
+    for (int b = 0; b < MAX_ENEMY_BULLETS; b++) {
+      if (!eBullets[b].active) continue;
+      eBullets[b].x += eBullets[b].vx;
+      eBullets[b].y += eBullets[b].vy;
+      if (eBullets[b].y > SCREEN_H || eBullets[b].x < 0 || eBullets[b].x > SCREEN_W) {
+        eBullets[b].active = false;
+        continue;
+      }
+      if (now >= invulnUntil && fabsf(eBullets[b].x - shipX) < 11.0f && fabsf(eBullets[b].y - SHIP_Y) < 9.0f) {
+        eBullets[b].active = false;
+        hitPlayer();
+      }
+    }
+
+    if (now >= invulnUntil && !gameOver) {
+      for (int i = 0; i < TOTAL_ENEMIES; i++) {
+        if (enemies[i].alive && enemies[i].diving &&
+            fabsf(enemies[i].x - shipX) < 14.0f && fabsf(enemies[i].y - SHIP_Y) < 12.0f) {
+          enemies[i].alive = false;
+          hitPlayer();
+          break;
+        }
+      }
+    }
+
+    if (!anyAlive && !gameOver) {
+      wave++;
+      SoundManager::play(SoundManager::SOUND_LEVEL_COMPLETE);
+      initWave();
+    }
+
+    int w = 0;
+    for (int i = 0; i < particleCount; i++) {
+      particles[i].x += particles[i].vx;
+      particles[i].y += particles[i].vy;
+      if (--particles[i].life > 0) particles[w++] = particles[i];
+    }
+    particleCount = w;
+
+    renderGame(now);
+  }
 
   updateButtons();
-  delay(16);
+  delay(6);
 }
 
-}  // namespace GalagaGame
+} // namespace GalagaGame

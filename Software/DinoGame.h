@@ -1,601 +1,539 @@
 #pragma once
 #include <Arduino.h>
-#include <SD.h>                  // <-- Add SD library
 #include "ButtonDefinitions.h"
-#include "HighScoreManager.h"    // <-- Add HighScoreManager
-#include "SoundManager.h"        // <-- Add SoundManager Integration
+#include "HighScoreManager.h"
+#include "SoundManager.h"
+
+extern TFT_eSPI menuTft;
+extern TFT_eSprite animSprite;
 
 namespace DinoGame {
-const int sdChipSelect = 5;      // <-- Add your SD CS pin (same as Tetris)
-TFT_eSPI tft = TFT_eSPI();
-TFT_eSprite spr = TFT_eSprite(&tft);
 
-// 8-color palette for the sprite (indexed)
-const uint16_t palette[8] = {
-  TFT_BLACK,       // 0 - background/sky
-  0x7BEF,          // 1 - ground brown
-  0x1B60,          // 2 - dino dark green
-  0x2E80,          // 3 - dino light green
-  0xAD55,          // 4 - cactus green
-  0xFFE0,          // 5 - yellow (eyes/sun)
-  TFT_WHITE,       // 6 - white (eye highlight)
-  0xF800           // 7 - red (game over)
+inline bool launcherExit = false;
+inline bool shouldExitToLauncher() { return launcherExit; }
+
+inline const int SCREEN_W = 320;
+inline const int SCREEN_H = 240;
+inline const int GROUND_Y = 198;
+inline const int DINO_X = 46;
+
+// ===================== OBSTACLES =====================
+enum ObsType { CACTUS_SMALL, CACTUS_TALL, CACTUS_DOUBLE, PTERO_LOW, PTERO_MID };
+
+struct Obstacle {
+  float x;
+  int y, w, h;
+  ObsType type;
+  bool active;
 };
 
-const int maxX = 319;
-const int maxY = 239;
-const int groundY = 200;
-const int dinoX = 50;
-const int dinoW = 36;
-const int dinoH = 40;
+inline const int MAX_OBS = 3;
+inline Obstacle obs[MAX_OBS];
 
-bool launcherExit = false;
-bool onMenu = true;
-bool gameOver = false;
-bool quitConfirm = false;
-bool needsDraw = true;
-bool gamePaused = false;
-bool pauseScreenDrawn = false;
-bool resumeCountdownActive = false;
-int resumeCountdownValue = 0;
-unsigned long resumeCountdownLastMs = 0;
-bool resumeCountdownBoxDrawn = false;
-bool endScreenShown = false;     // <-- Add tracker to prevent rapid SD writing
+// ===================== STATE =====================
+inline float dinoY = GROUND_Y - 34;
+inline float dinoV = 0;
+inline bool isJumping = false;
+inline bool isDucking = false;
+inline int groundOffset = 0;
+inline int cloudOffset = 0;
 
-int dinoY = groundY - dinoH;
-int prevDinoY = groundY - dinoH;
-int dinoV = 0;
-bool isJumping = false;
-int groundOffset = 0;
-int starOffset = 0;
-int cactusX = 320;
-int prevCactusX = 320;
-int prevCactusH = 32;
-int cactusW = 20;
-int cactusH = 32;
-int score = 0;
-int highScore = 0;
-int frameCount = 0;
-int dinoAnimFrame = 0;
-int animTimer = 0;
-unsigned long lastFrame = 0;
-unsigned long lastDebounce = 0;
-const unsigned long frameMs = 40;
-const unsigned long debounceMs = 160;
-const int gravity = 1;
-const int jumpPower = -10;
+inline int score = 0;
+inline int distAccum = 0;
+inline unsigned long bestScore = 0;
+inline int savedRank = 0;
+inline float runSpeed = 4.2f;
 
-//// Dino sprite data (18x20) - 8-color indexed
-// Colors: 0=bg, 2=dark green, 3=light green, 5=yellow, 6=white
-// Frame 0: legs together (standing/neutral)
-const uint8_t dinoSprite[20][18] = {
-  {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
-  {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
-  {0,0,0,0,0,0,2,2,2,2,2,2,2,2,0,0,0,0}, // Top of head
-  {0,0,0,0,0,2,3,3,3,3,3,3,3,3,2,0,0,0}, // Head fill
-  {0,0,0,0,0,2,3,3,3,6,6,2,3,3,2,0,0,0}, // Eye (White + Dark Green pupil)
-  {0,0,0,0,0,2,3,3,3,6,6,3,3,3,2,0,0,0}, 
-  {0,0,0,0,0,2,3,3,3,3,3,2,2,2,2,0,0,0}, // Jawline
-  {0,0,0,0,0,0,2,2,3,3,3,2,0,0,0,0,0,0}, // Neck
-  {0,0,0,0,2,2,2,2,3,3,3,5,2,0,0,0,0,0}, // Upper torso / Back start
-  {0,0,0,2,3,3,3,3,3,3,5,5,5,2,0,0,0,0}, // Yellow belly plate starts
-  {0,0,2,3,3,3,3,3,3,3,5,5,5,5,2,0,0,0},
-  {0,2,3,3,3,3,2,2,2,3,5,5,5,5,2,0,0,0}, // Small arm reaching out
-  {2,3,3,3,3,3,3,2,2,3,5,5,5,2,0,0,0,0}, // Tail extending out left
-  {2,3,3,3,3,3,3,3,3,3,5,5,2,0,0,0,0,0},
-  {0,2,2,3,3,3,3,3,3,3,2,2,0,0,0,0,0,0}, // Lower hips
-  {0,0,0,2,2,3,3,2,2,3,3,2,0,0,0,0,0,0}, // Thighs
-  {0,0,0,0,2,3,2,0,2,3,2,0,0,0,0,0,0,0}, // Legs together
-  {0,0,0,0,2,3,2,0,2,3,2,0,0,0,0,0,0,0},
-  {0,0,0,2,2,5,2,0,2,2,5,2,0,0,0,0,0,0}, // Feet with yellow claws
-  {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
-};
+inline bool onMenu = true;
+inline bool gameOver = false;
+inline bool quitConfirm = false;
+inline bool gamePaused = false;
+inline bool resumeCountdownActive = false;
+inline int resumeCountdownVal = 0;
+inline unsigned long resumeCountdownMs = 0;
 
-// Frame 1: legs spread (running)
-const uint8_t dinoSpriteRun[20][18] = {
-  {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
-  {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
-  {0,0,0,0,0,0,2,2,2,2,2,2,2,2,0,0,0,0}, // Top of head
-  {0,0,0,0,0,2,3,3,3,3,3,3,3,3,2,0,0,0}, // Head fill
-  {0,0,0,0,0,2,3,3,3,6,6,2,3,3,2,0,0,0}, // Eye (White + Dark Green pupil)
-  {0,0,0,0,0,2,3,3,3,6,6,3,3,3,2,0,0,0}, 
-  {0,0,0,0,0,2,3,3,3,3,3,2,2,2,2,0,0,0}, // Jawline
-  {0,0,0,0,0,0,2,2,3,3,3,2,0,0,0,0,0,0}, // Neck
-  {0,0,0,0,2,2,2,2,3,3,3,5,2,0,0,0,0,0}, // Upper torso / Back start
-  {0,0,0,2,3,3,3,3,3,3,5,5,5,2,0,0,0,0}, // Yellow belly plate starts
-  {0,0,2,3,3,3,3,3,3,3,5,5,5,5,2,0,0,0},
-  {0,2,3,3,3,3,2,2,2,3,5,5,5,5,2,0,0,0}, // Small arm reaching out  {2,3,3,3,3,3,3,2,2,3,5,5,5,2,0,0,0,0}, // Tail extending out left
-  {2,3,3,3,3,3,3,3,3,3,5,5,2,0,0,0,0,0},
-  {0,2,2,3,3,3,3,3,3,3,2,2,0,0,0,0,0,0}, // Lower hips
-  {0,0,0,2,2,3,3,2,2,3,3,2,0,0,0,0,0,0}, // Thighs
-  {0,0,0,0,2,3,2,0,0,0,2,3,2,0,0,0,0,0}, // Left leg forward, right leg back
-  {0,0,0,0,2,3,2,0,0,0,2,3,2,0,0,0,0,0},
-  {0,0,0,2,2,5,2,0,0,0,2,2,5,2,0,0,0,0}, // Feet spread apart
-  {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
-};
-// Cactus sprite data (10x16) - 8-color indexed
-// Colors: 0=bg, 4=cactus green
-const uint8_t cactusSprite[16][10] = {
-  {0,0,0,0,0,0,0,0,0,0},
-  {0,0,0,0,4,4,0,0,0,0}, // Top of center trunk
-  {0,0,0,0,4,4,0,0,0,0},
-  {0,4,4,0,4,4,0,0,0,0}, // Left arm top starts
-  {0,4,4,0,4,4,0,4,4,0}, // Right arm top starts
-  {0,4,4,0,4,4,0,4,4,0},
-  {0,4,4,4,4,4,0,4,4,0}, // Left arm connects to trunk
-  {0,0,4,4,4,4,0,4,4,0},
-  {0,0,0,0,4,4,4,4,4,0}, // Right arm connects to trunk
-  {0,0,0,0,4,4,4,4,4,0},
-  {0,0,0,0,4,4,0,0,0,0}, // Main lower trunk
-  {0,0,0,0,4,4,0,0,0,0},
-  {0,0,0,0,4,4,0,0,0,0},
-  {0,0,0,0,4,4,0,0,0,0},
-  {0,0,0,0,4,4,0,0,0,0},
-  {0,0,0,0,4,4,0,0,0,0}  // Base of cactus
-};
+inline unsigned long lastFrameMs = 0;
+inline unsigned long lastDebounceMs = 0;
+inline const unsigned long FRAME_MS = 33;
+inline const unsigned long DEBOUNCE_MS = 140;
+inline int animTick = 0;
 
-bool shouldExitToLauncher() {
-  return launcherExit;
-}
-
-void scanButtons() {
+// ===================== INPUT =====================
+inline void scanButtons() {
   for (int i = 0; i < buttonCount; i++) buttons[i].pressed = !digitalRead(buttons[i].pin);
 }
-
-bool tapped(buttonName b) {
-  return buttons[b].pressed && !buttons[b].lastPressed;
-}
-
-void updateButtons() {
+inline bool tapped(buttonName b) { return buttons[b].pressed && !buttons[b].lastPressed; }
+inline void updateButtons() {
   for (int i = 0; i < buttonCount; i++) buttons[i].lastPressed = buttons[i].pressed;
 }
 
-void drawPauseOverlay();
-void drawResumeCountdown();
-void startResumeCountdown();
-bool updateResumeCountdown();
+// ===================== HELPERS =====================
+inline void loadBestScore() {
+  unsigned long scores[HighScoreManager::MAX_SCORES];
+  int cnt = HighScoreManager::loadScores("dino", scores);
+  bestScore = (cnt > 0) ? scores[0] : 0;
+}
 
-void drawIndexedSprite(int x, int y, int w, int h, const uint8_t sprite[][18]) {
-  for (int row = 0; row < h; row++) {
-    for (int col = 0; col < w; col++) {
-      uint8_t idx = sprite[row][col];
-      if (idx != 0) {
-        spr.drawPixel(x + col, y + row, palette[idx]);
-      }
-    }
+inline void spawnObstacle(int slot, float xPos) {
+  int roll = random(0, score >= 120 ? 10 : 7);
+  Obstacle& o = obs[slot];
+  o.active = true;
+  o.x = xPos;
+  if (roll < 3) {
+    o.type = CACTUS_SMALL; o.w = 14; o.h = 26; o.y = GROUND_Y - o.h;
+  } else if (roll < 5) {
+    o.type = CACTUS_TALL;  o.w = 16; o.h = 36; o.y = GROUND_Y - o.h;
+  } else if (roll < 7) {
+    o.type = CACTUS_DOUBLE; o.w = 28; o.h = 28; o.y = GROUND_Y - o.h;
+  } else if (roll < 9) {
+    o.type = PTERO_MID;    o.w = 26; o.h = 16; o.y = GROUND_Y - 40; // Duck under!
+  } else {
+    o.type = PTERO_LOW;    o.w = 26; o.h = 16; o.y = GROUND_Y - 22; // Jump over!
   }
 }
 
-void drawIndexedSpriteSmall(int x, int y, int w, int h, const uint8_t sprite[][10]) {
-  for (int row = 0; row < h; row++) {
-    for (int col = 0; col < w; col++) {
-      uint8_t idx = sprite[row][col];
-      if (idx != 0) {
-        spr.drawPixel(x + col, y + row, palette[idx]);
-      }
-    }
-  }
-}
-
-// Draw a sprite at 2x scale
-void drawIndexedSprite2x(int x, int y, int w, int h, const uint8_t sprite[][18]) {
-  for (int row = 0; row < h; row++) {
-    for (int col = 0; col < w; col++) {
-      uint8_t idx = sprite[row][col];
-      if (idx != 0) {
-        spr.fillRect(x + col * 2, y + row * 2, 2, 2, palette[idx]);
-      }
-    }
-  }
-}
-
-// Draw a small sprite at 2x scale
-void drawIndexedSpriteSmall2x(int x, int y, int w, int h, const uint8_t sprite[][10]) {
-  for (int row = 0; row < h; row++) {
-    for (int col = 0; col < w; col++) {
-      uint8_t idx = sprite[row][col];
-      if (idx != 0) {
-        spr.fillRect(x + col * 2, y + row * 2, 2, 2, palette[idx]);
-      }
-    }
-  }
-}
-
-void drawMenu() {
-  spr.fillSprite(palette[0]);
-  spr.setTextColor(palette[5], palette[0]);
-  spr.setTextSize(3);
-  spr.setCursor(44, 40);
-  spr.print("DINO RUN");
-  spr.setTextColor(palette[2], palette[0]);
-  spr.setTextSize(1);
-  spr.setCursor(60, 100);
-  spr.print("UP / ENTER to jump");
-  spr.setCursor(60, 118);
-  spr.print("Dodge the cacti!");
-  spr.setCursor(60, 136);
-  spr.print("B asks to quit");
-  spr.setTextSize(2);
-  spr.setCursor(60, 190);
-  spr.print("START TO PLAY");
-}
-
-void resetGame() {
-  gameOver = false;
-  endScreenShown = false;        // <-- Reset tracker on new game
-  quitConfirm = false;
-  gamePaused = false;
-  pauseScreenDrawn = false;
-  resumeCountdownBoxDrawn = false;
-  resumeCountdownActive = false;
-  needsDraw = true;
-  dinoY = groundY - dinoH;
-  prevDinoY = groundY - dinoH;
+inline void resetGame() {
+  dinoY = GROUND_Y - 34;
   dinoV = 0;
   isJumping = false;
-  groundOffset = 0;
-  cactusX = 320;
-  prevCactusX = 320;
+  isDucking = false;
   score = 0;
-  frameCount = 0;
-  dinoAnimFrame = 0;
-  animTimer = 0;
-  lastFrame = millis();
-
-  // Play introductory game start fanfare
+  distAccum = 0;
+  savedRank = 0;
+  runSpeed = 4.2f;
+  gameOver = false;
+  quitConfirm = false;
+  gamePaused = false;
+  resumeCountdownActive = false;
+  for (int i = 0; i < MAX_OBS; i++) obs[i].active = false;
+  spawnObstacle(0, 340);
+  spawnObstacle(1, 520);
+  loadBestScore();
   SoundManager::play(SoundManager::SOUND_GAME_START);
 }
 
-void drawQuit() {
-  spr.fillRect(54, 76, 212, 88, palette[0]);
-  spr.drawRect(52, 74, 216, 92, palette[5]);
-  spr.setTextColor(palette[5], palette[0]);
-  spr.setTextSize(2);
-  spr.setCursor(104, 96);
-  spr.print("QUIT?");
-  spr.setTextColor(palette[6], palette[0]);
-  spr.setTextSize(1);
-  spr.setCursor(88, 132);
-  spr.print("ENTER quits   B cancels");
-}
+// ===================== DRAWING =====================
+inline void drawDino(int x, int y, bool duck, bool dead) {
+  uint16_t bodyCol = 0x2E80;
+  uint16_t bellyCol = TFT_YELLOW;
+  uint16_t darkCol = 0x1B60;
 
-void returnToMenu() {
-  launcherExit = true;
-  gamePaused = false;
-  pauseScreenDrawn = false;
-  resumeCountdownBoxDrawn = false;
-  resumeCountdownActive = false;
-}
-
-void drawStars() {
-  // Draw scrolling stars in the sky to show movement
-  const uint8_t starColors[8] = {2, 3, 4, 5, 6, 7, 1, 5};  // varied palette indices
-  for (int i = 0; i < 320; i += 60) {
-    int starX = (i + starOffset) % 320;
-    uint16_t col1 = palette[starColors[(i/60) % 8]];
-    uint16_t col2 = palette[starColors[((i/60)+3) % 8]];
-    uint16_t col3 = palette[starColors[((i/60)+5) % 8]];
-    spr.fillRect(starX, 20, 2, 2, col1);
-    spr.fillRect(starX + 25, 55, 2, 2, col2);
-    spr.fillRect(starX + 10, 85, 2, 2, col3);
-    if ((i/60) % 3 == 0) {
-      spr.fillRect(starX + 40, 35, 3, 3, palette[6]);  // white bright star
-    }
-    if ((i/60) % 3 == 1) {
-      spr.fillRect(starX + 15, 70, 3, 3, palette[5]);  // yellow bright star
-    }
-  }
-}
-
-void drawGround() {
-  spr.drawFastHLine(0, groundY, 320, palette[1]);
-  for (int i = 0; i < 320; i += 8) {
-    int bumpX = (i + groundOffset) % 320;
-    spr.drawPixel(bumpX, groundY + 1, palette[1]);
-    spr.drawPixel(bumpX + 2, groundY + 2, palette[1]);
-  }
-}
-
-void drawFrame() {
-  if (needsDraw) {
-    spr.fillSprite(palette[0]);
-    needsDraw = false;
-  } else {
-    int clearDinoY = min(prevDinoY, dinoY);
-    int clearDinoH = max(prevDinoY + dinoH, dinoY + dinoH) - clearDinoY;
-    spr.fillRect(dinoX - 4, clearDinoY - 4, dinoW + 8, clearDinoH + 8, palette[0]);
-
-    int clearCactusX = min(prevCactusX, cactusX);
-    int clearCactusW = max(prevCactusX + cactusW, cactusX + cactusW) - clearCactusX;
-    spr.fillRect(clearCactusX - 4, groundY - 40, clearCactusW + 8, 48, palette[0]);
-
-    spr.fillRect(0, 12, 320, groundY - 13, palette[0]);
-  }
-
-  drawStars();
-  drawGround();
-
-  drawIndexedSpriteSmall2x(cactusX, groundY - cactusH, 10, 16, cactusSprite);
-
-  if (dinoAnimFrame == 0) {
-    drawIndexedSprite2x(dinoX, dinoY, 18, 20, dinoSprite);
-  } else {
-    drawIndexedSprite2x(dinoX, dinoY, 18, 20, dinoSpriteRun);
-  }
-
-  spr.setTextColor(palette[6], palette[0]);
-  spr.setTextSize(2);
-  spr.setCursor(8, 8);
-  spr.print(score);
-}
-
-void drawGameOver() {
-  SD.begin(sdChipSelect);
-  int rank = HighScoreManager::saveScore("dino", score);
-
-  spr.fillRect(66, 66, 188, 112, palette[0]);
-  spr.drawRect(64, 64, 192, 116, palette[7]);
-  
-  spr.setTextColor(palette[7], palette[0]);
-  spr.setTextSize(2);
-  spr.setCursor(94, 76);
-  spr.print("GAME OVER");
-  
-  spr.setTextColor(palette[5], palette[0]);
-  spr.setTextSize(1);
-  spr.setCursor(100, 104);
-  spr.print("SCORE: ");
-  spr.print(score);
-
-  unsigned long highScores[HighScoreManager::MAX_SCORES];
-  int count = HighScoreManager::loadScores("dino", highScores);
-  if (count > 0) {
-    spr.setCursor(100, 120);
-    spr.setTextColor(palette[6], palette[0]);
-    spr.print("BEST:  ");
-    spr.print(highScores[0]);
-  }
-
-  if (rank > 0 && rank <= HighScoreManager::MAX_SCORES) {
-    spr.setTextColor(palette[3], palette[0]);
-    spr.setCursor(100, 136);
-    spr.print("RANK:  #");
-    spr.print(rank);
-    spr.print("!");
-  }
-
-  spr.setTextColor(palette[6], palette[0]);
-  spr.setTextSize(1);
-  spr.setCursor(102, 156);
-  spr.print("START again");
-}
-
-void drawPauseOverlay() {
-  spr.fillRect(88, 98, 144, 44, palette[0]);
-  spr.drawRect(86, 96, 148, 48, palette[6]);
-  spr.setTextColor(palette[6], palette[0]);
-  spr.setTextSize(2);
-  spr.setCursor(104, 112);
-  spr.print("PAUSED");
-  pauseScreenDrawn = true;
-}
-
-void drawResumeCountdown() {
-  int boxW = 132;
-  int boxH = 96;
-  int boxX = (maxX + 1 - boxW) / 2;
-  int boxY = (maxY + 1 - boxH) / 2;
-
-  if (!resumeCountdownBoxDrawn) {
-    spr.fillRect(boxX, boxY, boxW, boxH, palette[0]);
-    spr.drawRect(boxX, boxY, boxW, boxH, palette[6]);
-    spr.setTextColor(palette[5], palette[0]);
-    spr.setTextSize(2);
-    spr.setCursor(boxX + 24, boxY + 12);
-    spr.print("RESUME");
-    spr.setTextColor(palette[6], palette[0]);
-    spr.setTextSize(1);
-    spr.setCursor(boxX + 28, boxY + 74);
-    spr.print("A to resume");
-    resumeCountdownBoxDrawn = true;
-  }
-
-  spr.fillRect(boxX + 42, boxY + 34, 48, 30, palette[0]);
-  spr.setTextColor(palette[5], palette[0]);
-  spr.setTextSize(4);
-  spr.setCursor(boxX + 50, boxY + 36);
-  spr.print(resumeCountdownValue);
-}
-
-void startResumeCountdown() {
-  resumeCountdownActive = true;
-  resumeCountdownBoxDrawn = false;
-  resumeCountdownValue = 3;
-  resumeCountdownLastMs = millis();
-  drawResumeCountdown();
-}
-
-bool updateResumeCountdown() {
-  unsigned long now = millis();
-  if (now - resumeCountdownLastMs >= 1000) {
-    resumeCountdownLastMs += 1000;
-    resumeCountdownValue--;
-    if (resumeCountdownValue <= 0) {
-      resumeCountdownActive = false;
-      resumeCountdownBoxDrawn = false;
-      return false;
-    }
-    drawResumeCountdown();
-  }
-  return true;
-}
-
-void setupGame() {
-  launcherExit = false;
-  tft.init();
-  tft.setRotation(3);
-  spr.setColorDepth(8);
-  spr.createSprite(320, 240);
-  randomSeed(esp_random());
-  for (int i = 0; i < buttonCount; i++) pinMode(buttons[i].pin, INPUT_PULLUP);
-  onMenu = true;
-  needsDraw = true;
-}
-
-void loopGame() {
-  scanButtons();
-
-  if (quitConfirm) {
-    if (tapped(B)) {
-      quitConfirm = false;
-      needsDraw = true;
-      SoundManager::play(SoundManager::SOUND_MENU_BACK);
-    }
-    if (tapped(Enter)) returnToMenu();
-    updateButtons();
-    delay(10);
+  if (duck && !isJumping) {
+    // Low crouched dino (34w x 20h, feet at GROUND_Y)
+    int dy = GROUND_Y - 20;
+    // Tail
+    animSprite.fillTriangle(x - 6, dy + 6, x + 4, dy + 4, x + 4, dy + 12, bodyCol);
+    // Horizontal body
+    animSprite.fillRoundRect(x + 2, dy + 2, 22, 12, 3, bodyCol);
+    animSprite.fillRect(x + 6, dy + 10, 14, 3, bellyCol);
+    // Head forward
+    animSprite.fillRoundRect(x + 22, dy, 13, 11, 2, bodyCol);
+    animSprite.fillRect(x + 27, dy + 2, 3, 3, TFT_WHITE);
+    animSprite.drawPixel(x + 29, dy + 3, TFT_BLACK);
+    // Legs
+    int step = ((animTick / 4) % 2 == 0) ? 0 : 4;
+    animSprite.fillRect(x + 7 + step, dy + 14, 4, 6, darkCol);
+    animSprite.fillRect(x + 17 - step, dy + 14, 4, 6, darkCol);
     return;
   }
 
-  if (tapped(B) && millis() - lastDebounce > debounceMs) {
-    lastDebounce = millis();
-    quitConfirm = true;
-    drawQuit();
-    spr.pushSprite(0, 0);
+  // Standing / Running / Jumping dino (26w x 34h)
+  // Tail
+  animSprite.fillTriangle(x - 4, y + 18, x + 6, y + 14, x + 6, y + 24, bodyCol);
+  // Torso
+  animSprite.fillRoundRect(x + 4, y + 10, 14, 16, 4, bodyCol);
+  animSprite.fillRect(x + 11, y + 14, 6, 10, bellyCol);
+  // Head
+  animSprite.fillRoundRect(x + 10, y, 15, 12, 3, bodyCol);
+  animSprite.fillRect(x + 18, y + 8, 7, 2, darkCol); // Mouth line
+  // Eye
+  if (dead) {
+    animSprite.drawLine(x + 14, y + 2, x + 17, y + 5, TFT_RED);
+    animSprite.drawLine(x + 17, y + 2, x + 14, y + 5, TFT_RED);
+  } else {
+    animSprite.fillRect(x + 14, y + 2, 3, 3, TFT_WHITE);
+    animSprite.drawPixel(x + 16, y + 3, TFT_BLACK);
+  }
+  // Tiny arm
+  animSprite.fillRect(x + 18, y + 15, 5, 3, darkCol);
+  // Legs
+  if (isJumping) {
+    animSprite.fillRect(x + 6, y + 26, 4, 8, darkCol);
+    animSprite.fillRect(x + 13, y + 26, 4, 8, darkCol);
+  } else {
+    int leg = (animTick / 4) % 2;
+    animSprite.fillRect(x + 6, y + 26, 4, leg == 0 ? 8 : 5, darkCol);
+    animSprite.fillRect(x + 13, y + 26, 4, leg == 1 ? 8 : 5, darkCol);
+  }
+}
+
+inline void drawCactusUnit(int x, int bottomY, int h) {
+  uint16_t c = 0x2580;
+  uint16_t hi = 0x3F20;
+  int topY = bottomY - h;
+  animSprite.fillRoundRect(x + 4, topY, 6, h, 2, c);
+  animSprite.drawFastVLine(x + 6, topY + 2, h - 4, hi);
+  // Left arm
+  animSprite.fillRect(x, topY + h / 3, 4, 4, c);
+  animSprite.fillRect(x, topY + h / 3 - 6, 3, 8, c);
+  // Right arm
+  animSprite.fillRect(x + 10, topY + h / 2, 4, 4, c);
+  animSprite.fillRect(x + 11, topY + h / 2 - 7, 3, 9, c);
+}
+
+inline void drawObstacle(const Obstacle& o) {
+  int ox = (int)o.x;
+  if (o.type == CACTUS_SMALL || o.type == CACTUS_TALL) {
+    drawCactusUnit(ox, GROUND_Y, o.h);
+  } else if (o.type == CACTUS_DOUBLE) {
+    drawCactusUnit(ox, GROUND_Y, 28);
+    drawCactusUnit(ox + 13, GROUND_Y, 22);
+  } else {
+    // Pterodactyl
+    int flap = ((animTick / 5) % 2 == 0) ? -7 : 7;
+    animSprite.fillTriangle(ox, o.y + 8, ox + 10, o.y + 4, ox + 10, o.y + 11, TFT_ORANGE); // Beak
+    animSprite.fillEllipse(ox + 16, o.y + 8, 8, 4, 0xD320); // Body
+    animSprite.fillTriangle(ox + 10, o.y + 7, ox + 20, o.y + 7, ox + 15, o.y + 7 + flap, TFT_YELLOW); // Wing
+    animSprite.drawPixel(ox + 10, o.y + 6, TFT_BLACK);
+  }
+}
+
+inline void drawMenu() {
+  animSprite.fillSprite(0x0842);
+  animSprite.drawRect(10, 10, SCREEN_W - 20, SCREEN_H - 20, TFT_YELLOW);
+
+  animSprite.setTextColor(TFT_YELLOW, 0x0842);
+  animSprite.setTextSize(3);
+  animSprite.setCursor(86, 28);
+  animSprite.print("DINO RUN");
+
+  drawDino(146, 68, false, false);
+
+  animSprite.setTextSize(1);
+  animSprite.setTextColor(TFT_WHITE, 0x0842);
+  animSprite.setCursor(54, 118);
+  animSprite.print("UP / A / ENTER : Jump");
+  animSprite.setCursor(54, 134);
+  animSprite.print("DOWN           : Duck / Fast-Drop");
+  animSprite.setCursor(54, 150);
+  animSprite.print("START          : Pause   B: Quit");
+
+  animSprite.setTextSize(2);
+  animSprite.setTextColor(TFT_GREEN, 0x0842);
+  animSprite.setCursor(68, 194);
+  animSprite.print("PRESS START");
+  animSprite.pushSprite(0, 0);
+}
+
+inline void renderGame() {
+  bool night = ((score / 400) % 2 == 1);
+  uint16_t skyCol = night ? 0x0842 : 0x665F;
+  uint16_t gndCol = night ? 0x4208 : 0xCE08;
+  uint16_t txtCol = night ? TFT_WHITE : TFT_BLACK;
+
+  animSprite.fillSprite(skyCol);
+
+  // Sun / Moon & clouds
+  if (night) {
+    animSprite.fillCircle(266, 36, 10, TFT_LIGHTGREY);
+    animSprite.fillCircle(270, 34, 8, skyCol);
+  } else {
+    animSprite.fillCircle(266, 36, 10, TFT_YELLOW);
+  }
+  for (int i = 0; i < 3; i++) {
+    int cx = ((i * 120 - cloudOffset) % 360 + 360) % 360 - 20;
+    animSprite.fillRoundRect(cx, 32 + (i % 2) * 24, 32, 10, 4, night ? 0x3186 : TFT_WHITE);
+  }
+
+  // Ground
+  animSprite.fillRect(0, GROUND_Y, SCREEN_W, SCREEN_H - GROUND_Y, gndCol);
+  animSprite.drawFastHLine(0, GROUND_Y, SCREEN_W, txtCol);
+  for (int x = -(groundOffset % 24); x < SCREEN_W; x += 24) {
+    animSprite.fillRect(x, GROUND_Y + 6, 8, 2, night ? TFT_DARKGREY : 0x9B20);
+    animSprite.fillRect(x + 14, GROUND_Y + 14, 4, 2, night ? TFT_DARKGREY : 0x9B20);
+  }
+
+  // Obstacles
+  for (int i = 0; i < MAX_OBS; i++) {
+    if (obs[i].active) drawObstacle(obs[i]);
+  }
+
+  // Dino
+  drawDino(DINO_X, (int)dinoY, isDucking, gameOver);
+
+  // Score HUD
+  animSprite.setTextSize(2);
+  animSprite.setTextColor(txtCol, skyCol);
+  animSprite.setCursor(10, 8);
+  animSprite.print(score);
+
+  if (bestScore > 0) {
+    animSprite.setTextSize(1);
+    animSprite.setCursor(180, 12);
+    animSprite.print("HI ");
+    animSprite.print(bestScore);
+  }
+
+  if (gamePaused) {
+    animSprite.fillRect(88, 92, 144, 56, TFT_BLACK);
+    animSprite.drawRect(86, 90, 148, 60, TFT_WHITE);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(124, 102);
+    animSprite.print("PAUSED");
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setTextSize(1);
+    animSprite.setCursor(102, 128);
+    animSprite.print("START to Resume");
+  }
+
+  if (resumeCountdownActive) {
+    animSprite.fillRect(102, 76, 116, 86, TFT_BLACK);
+    animSprite.drawRect(100, 74, 120, 90, TFT_WHITE);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(124, 84);
+    animSprite.print("RESUME");
+    animSprite.setTextSize(4);
+    animSprite.setCursor(148, 114);
+    animSprite.print(resumeCountdownVal);
+  }
+
+  if (gameOver) {
+    animSprite.fillRect(58, 56, 204, 128, TFT_BLACK);
+    animSprite.drawRect(56, 54, 208, 132, TFT_RED);
+    animSprite.setTextColor(TFT_RED, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(106, 66);
+    animSprite.print("GAME OVER");
+    animSprite.setTextSize(1);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setCursor(88, 96);
+    animSprite.print("SCORE: ");
+    animSprite.print(score);
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setCursor(88, 114);
+    animSprite.print("BEST:  ");
+    animSprite.print(bestScore);
+    if (savedRank > 0 && savedRank <= HighScoreManager::MAX_SCORES) {
+      animSprite.setTextColor(TFT_GREEN, TFT_BLACK);
+      animSprite.setCursor(88, 132);
+      animSprite.print("RANK:  #");
+      animSprite.print(savedRank);
+    }
+    animSprite.setTextColor(TFT_CYAN, TFT_BLACK);
+    animSprite.setCursor(88, 158);
+    animSprite.print("START: Play Again");
+  }
+
+  if (quitConfirm) {
+    animSprite.fillRect(54, 76, 212, 88, TFT_BLACK);
+    animSprite.drawRect(52, 74, 216, 92, TFT_YELLOW);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(104, 92);
+    animSprite.print("QUIT GAME?");
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setTextSize(1);
+    animSprite.setCursor(74, 130);
+    animSprite.print("ENTER: Quit   B: Cancel");
+  }
+
+  animSprite.pushSprite(0, 0);
+}
+
+// ===================== LIFECYCLE =====================
+inline void setupGame() {
+  launcherExit = false;
+  menuTft.setRotation(3);
+  menuTft.fillScreen(TFT_BLACK);
+  onMenu = true;
+  gameOver = false;
+  quitConfirm = false;
+  gamePaused = false;
+  resumeCountdownActive = false;
+  animTick = 0;
+  lastFrameMs = millis();
+  lastDebounceMs = millis();
+  loadBestScore();
+}
+
+inline void loopGame() {
+  scanButtons();
+  unsigned long now = millis();
+
+  if (quitConfirm) {
+    if (tapped(B) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      quitConfirm = false;
+      SoundManager::play(SoundManager::SOUND_MENU_BACK);
+    } else if (tapped(Enter) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      SoundManager::play(SoundManager::SOUND_MENU_SELECT);
+      launcherExit = true;
+      updateButtons();
+      return;
+    }
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(); }
     updateButtons();
+    delay(8);
+    return;
+  }
+
+  if (tapped(B) && now - lastDebounceMs > DEBOUNCE_MS) {
+    lastDebounceMs = now;
+    if (onMenu) {
+      SoundManager::play(SoundManager::SOUND_MENU_BACK);
+      launcherExit = true;
+      updateButtons();
+      return;
+    }
+    quitConfirm = true;
+    SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+    renderGame();
+    updateButtons();
+    delay(8);
     return;
   }
 
   if (onMenu) {
-    if (needsDraw) {
-      drawMenu();
-      spr.pushSprite(0, 0);
-      needsDraw = false;
-    }
-    if ((tapped(Start) || tapped(Enter)) && millis() - lastDebounce > debounceMs) {
-      lastDebounce = millis();
+    if ((tapped(Start) || tapped(Enter)) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
       onMenu = false;
       resetGame();
     }
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; animTick++; drawMenu(); }
     updateButtons();
-    delay(10);
-    return;
-  }
-
-  if (tapped(A) && millis() - lastDebounce > debounceMs) {
-    lastDebounce = millis();
-    gamePaused = !gamePaused;
-    if (!gamePaused) {
-      pauseScreenDrawn = false;
-      needsDraw = true;
-      startResumeCountdown();
-    } else {
-      drawPauseOverlay();
-    }
-  }
-  if (resumeCountdownActive) {
-    if (updateResumeCountdown()) {
-      spr.pushSprite(0, 0);
-      updateButtons();
-      delay(10);
-      return;
-    }
-  }
-  if (gamePaused) {
-    if (!pauseScreenDrawn) drawPauseOverlay();
-    spr.pushSprite(0, 0);
-    updateButtons();
-    delay(10);
+    delay(8);
     return;
   }
 
   if (gameOver) {
-    if (!endScreenShown) {
-      drawGameOver();       
-      endScreenShown = true;
-      // Play retro sad melody on game over
-      SoundManager::play(SoundManager::SOUND_GAME_OVER);
+    if ((tapped(Start) || tapped(Enter)) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      resetGame();
     }
-    if (tapped(Start) || tapped(Enter)) resetGame();
-    spr.pushSprite(0, 0);
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(); }
     updateButtons();
-    delay(10);
+    delay(8);
     return;
   }
-  
-  bool fastDrop = (buttons[Down].pressed || buttons[B].pressed) && isJumping;
 
-  // Jump physics controller hook
-  if ((tapped(Up) || tapped(Enter)) && !isJumping && millis() - lastDebounce > 80) {
-    lastDebounce = millis();
-    dinoV = jumpPower;
+  if (tapped(Start) && now - lastDebounceMs > DEBOUNCE_MS) {
+    lastDebounceMs = now;
+    if (resumeCountdownActive) {
+      resumeCountdownActive = false;
+      gamePaused = true;
+    } else {
+      gamePaused = !gamePaused;
+      if (!gamePaused) {
+        resumeCountdownActive = true;
+        resumeCountdownVal = 3;
+        resumeCountdownMs = now;
+        SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
+      } else {
+        SoundManager::play(SoundManager::SOUND_MENU_BACK);
+      }
+    }
+  }
+
+  if (resumeCountdownActive) {
+    if (now - resumeCountdownMs >= 1000) {
+      resumeCountdownMs = now;
+      resumeCountdownVal--;
+      if (resumeCountdownVal <= 0) resumeCountdownActive = false;
+      else SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
+    }
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(); }
+    updateButtons();
+    delay(8);
+    return;
+  }
+
+  if (gamePaused) {
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(); }
+    updateButtons();
+    delay(8);
+    return;
+  }
+
+  // Jump (Up, A, or Enter) & Duck (Down)
+  isDucking = buttons[Down].pressed;
+  if ((buttons[Up].pressed || buttons[A].pressed || buttons[Enter].pressed) && !isJumping && !isDucking) {
+    dinoV = -10.8f;
     isJumping = true;
-    
-    // Play a crisp upward audio pitch adjustment sound effect
     SoundManager::play(SoundManager::SOUND_MENU_SELECT);
   }
-  
-  if (millis() - lastFrame >= frameMs) {
-    lastFrame = millis();
-    frameCount++;
 
-    prevDinoY = dinoY;
-    prevCactusX = cactusX;
-    prevCactusH = cactusH;
+  if (now - lastFrameMs >= FRAME_MS) {
+    lastFrameMs = now;
+    animTick++;
 
-    if (fastDrop) {
-      dinoV += gravity * 3;
-    } else {
-      dinoV += gravity;
-    }
-    dinoY += dinoV;
-    if (dinoY >= groundY - dinoH) {
-      dinoY = groundY - dinoH;
-      dinoV = 0;
-      isJumping = false;
+    runSpeed = min(9.0f, 4.2f + score * 0.004f);
+    groundOffset += (int)runSpeed;
+    if (animTick % 3 == 0) cloudOffset++;
+
+    distAccum += (int)runSpeed;
+    if (distAccum >= 10) {
+      int pts = distAccum / 10;
+      distAccum %= 10;
+      int oldMilestone = score / 100;
+      score += pts;
+      if ((unsigned long)score > bestScore) bestScore = score;
+      if (score / 100 > oldMilestone) SoundManager::play(SoundManager::SOUND_COIN);
     }
 
-    if (!isJumping) {
-      animTimer++;
-      if (animTimer >= 4) {
-        animTimer = 0;
-        dinoAnimFrame = 1 - dinoAnimFrame;
+    // Dino physics
+    if (isJumping) {
+      dinoV += isDucking ? 1.8f : 0.78f;
+      dinoY += dinoV;
+      if (dinoY >= GROUND_Y - 34) {
+        dinoY = GROUND_Y - 34;
+        dinoV = 0;
+        isJumping = false;
       }
-    } else {
-      dinoAnimFrame = 0;
-      animTimer = 0;
     }
 
-    groundOffset = (groundOffset - 4 + 320) % 320;
-    starOffset = (starOffset - 4 + 320) % 320;
+    // Dino hitbox (forgiving inner box)
+    int dLeft = DINO_X + 5;
+    int dRight = (isDucking && !isJumping) ? (DINO_X + 32) : (DINO_X + 21);
+    int dTop = (isDucking && !isJumping) ? (GROUND_Y - 18) : ((int)dinoY + 4);
+    int dBot = (isDucking && !isJumping) ? (GROUND_Y - 2) : ((int)dinoY + 31);
 
-    // Scroll cactus logic
-    cactusX -= 4;
-    if (cactusX < -cactusW) {
-      cactusX = 320 + random(10, 50);  
-      cactusH = 24 + random(0, 12);    
-      score++;
-      
-      // Play scoring blip chime whenever a cactus is cleanly avoided
-      SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
+    // Move obstacles & check collisions
+    float rightmost = 0;
+    for (int i = 0; i < MAX_OBS; i++) {
+      if (obs[i].active && obs[i].x > rightmost) rightmost = obs[i].x;
     }
 
-    int dinoRight = dinoX + dinoW - 6;
-    int dinoBottom = dinoY + dinoH - 4;
-    int cactusLeft = cactusX + 4;
-    int cactusRight = cactusX + cactusW - 4;
-    int cactusTop = groundY - cactusH + 4;
-
-    if (dinoRight > cactusLeft && dinoX + 6 < cactusRight && dinoBottom > cactusTop && dinoY + 6 < groundY) {
-      gameOver = true;
-      if (score > highScore) highScore = score;
+    for (int i = 0; i < MAX_OBS; i++) {
+      if (!obs[i].active) continue;
+      obs[i].x -= runSpeed;
+      if (obs[i].x + obs[i].w < -10) {
+        float gap = random(155, 250) + runSpeed * 8.0f;
+        float nx = max((float)SCREEN_W + 20.0f, rightmost + gap);
+        rightmost = nx;
+        spawnObstacle(i, nx);
+      }
+      // Collision
+      int oL = (int)obs[i].x + 3;
+      int oR = (int)obs[i].x + obs[i].w - 3;
+      int oT = obs[i].y + 3;
+      int oB = obs[i].y + obs[i].h - 2;
+      if (dRight > oL && dLeft < oR && dBot > oT && dTop < oB) {
+        gameOver = true;
+        savedRank = HighScoreManager::saveScore("dino", score);
+        loadBestScore();
+        SoundManager::play(SoundManager::SOUND_GAME_OVER);
+        break;
+      }
     }
 
-    drawFrame();
-    spr.pushSprite(0, 0);
+    renderGame();
   }
+
   updateButtons();
-  delay(8);
+  delay(6);
 }
 
-}  // namespace DinoGame
+} // namespace DinoGame

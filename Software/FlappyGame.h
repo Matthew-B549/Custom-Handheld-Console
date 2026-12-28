@@ -1,417 +1,480 @@
 #pragma once
 #include <Arduino.h>
-#include <SD.h>                  // <-- Add SD library
 #include "ButtonDefinitions.h"
-#include "HighScoreManager.h"    // <-- Add HighScoreManager
-#include "SoundManager.h"        // <-- Add SoundManager Integration
+#include "HighScoreManager.h"
+#include "SoundManager.h"
+
+extern TFT_eSPI menuTft;
+extern TFT_eSprite animSprite;
 
 namespace FlappyGame {
-const int sdChipSelect = 5;      // <-- Add your SD CS pin (same as Tetris)
-TFT_eSPI tft = TFT_eSPI();
-TFT_eSprite spr = TFT_eSprite(&tft);
-const uint16_t skyColor = 0x867D;
-const int maxX = 319;
-const int maxY = 239;
-bool launcherExit = false;
-bool onMenu = true;
-bool gameOver = false;
-bool quitConfirm = false;
-bool needsDraw = true;
-bool gamePaused = false;
-bool pauseScreenDrawn = false;
-bool resumeCountdownActive = false;
-int resumeCountdownValue = 0;
-unsigned long resumeCountdownLastMs = 0;
-bool resumeCountdownBoxDrawn = false;
-bool endScreenShown = false;     // <-- Add tracker to prevent rapid SD writing
-int birdX = 52;
-int birdY = 112;
-int birdV = 0;
-int pipeX = 320;
-int gapY = 96;
-int score = 0;
-int prevBirdX = 52;
-int prevBirdY = 112;
-int prevPipeX = 320;
-int prevGapY = 96;
-unsigned long lastFrame = 0;
-unsigned long lastDebounce = 0;
-const unsigned long frameMs = 50;
-const unsigned long debounceMs = 160;
 
-bool shouldExitToLauncher() {
-  return launcherExit;
-}
+inline bool launcherExit = false;
+inline bool shouldExitToLauncher() { return launcherExit; }
 
-void scanButtons() {
+inline const int SCREEN_W = 320;
+inline const int SCREEN_H = 240;
+inline const int GROUND_Y = 216;
+inline const int BIRD_X = 76;
+inline const int PIPE_W = 34;
+inline const int PIPE_GAP = 66;
+inline const int NUM_PIPES = 2;
+
+inline const uint16_t COL_SKY    = 0x665F;
+inline const uint16_t COL_GROUND = 0xD5E9;
+inline const uint16_t COL_GRASS  = 0x3666;
+inline const uint16_t COL_PIPE   = 0x2664;
+inline const uint16_t COL_PIPE_H = 0x57EA;
+
+struct Pipe {
+  float x;
+  int gapY;
+  bool scored;
+};
+
+inline Pipe pipes[NUM_PIPES];
+inline float birdY = 110.0f;
+inline float birdV = 0.0f;
+inline int groundScroll = 0;
+inline int cloudScroll = 0;
+inline int score = 0;
+inline unsigned long bestScore = 0;
+inline int savedRank = 0;
+
+inline bool onMenu = true;
+inline bool waitingForFlap = true;
+inline bool gameOver = false;
+inline bool quitConfirm = false;
+inline bool gamePaused = false;
+inline bool resumeCountdownActive = false;
+inline int resumeCountdownVal = 0;
+inline unsigned long resumeCountdownMs = 0;
+
+inline unsigned long lastFrameMs = 0;
+inline unsigned long lastDebounceMs = 0;
+inline unsigned long lastFlapMs = 0;
+inline const unsigned long FRAME_MS = 33;
+inline const unsigned long DEBOUNCE_MS = 150;
+inline int animTick = 0;
+
+// ===================== INPUT =====================
+inline void scanButtons() {
   for (int i = 0; i < buttonCount; i++) buttons[i].pressed = !digitalRead(buttons[i].pin);
 }
-
-bool tapped(buttonName b) {
-  return buttons[b].pressed && !buttons[b].lastPressed;
-}
-
-void updateButtons() {
+inline bool tapped(buttonName b) { return buttons[b].pressed && !buttons[b].lastPressed; }
+inline void updateButtons() {
   for (int i = 0; i < buttonCount; i++) buttons[i].lastPressed = buttons[i].pressed;
 }
 
-void drawPauseOverlay();
-void drawResumeCountdown();
-void startResumeCountdown();
-bool updateResumeCountdown();
-
-void drawMenu() {
-  spr.fillSprite(skyColor);
-  spr.setTextColor(TFT_YELLOW, skyColor);
-  spr.setTextSize(3);
-  spr.setCursor(44, 40);
-  spr.print("FLAPPY BIRD");
-  spr.setTextColor(TFT_WHITE, skyColor);
-  spr.setTextSize(1);
-  spr.setCursor(60, 100);
-  spr.print("A / UP / ENTER to flap");
-  spr.setCursor(60, 118);
-  spr.print("Avoid the green pipes!");
-  spr.setCursor(60, 136);
-  spr.print("B asks to quit");
-  spr.setTextSize(2);
-  spr.setCursor(60, 190);
-  spr.print("START TO PLAY");
+// ===================== HELPERS =====================
+inline void loadBestScore() {
+  unsigned long scores[HighScoreManager::MAX_SCORES];
+  int cnt = HighScoreManager::loadScores("flappy", scores);
+  bestScore = (cnt > 0) ? scores[0] : 0;
 }
 
-void resetGame() {
+inline void resetGame() {
+  birdY = 108.0f;
+  birdV = 0.0f;
+  score = 0;
+  savedRank = 0;
+  waitingForFlap = true;
   gameOver = false;
-  endScreenShown = false;
   quitConfirm = false;
   gamePaused = false;
-  pauseScreenDrawn = false;
-  resumeCountdownBoxDrawn = false;
   resumeCountdownActive = false;
-  needsDraw = true;
-  birdY = 112;
-  birdV = 0;
-  pipeX = 320;
-  gapY = 70 + random(0, 60);
-  score = 0;
-  prevBirdY = 112;
-  prevPipeX = 320;
-  prevGapY = gapY;
-  lastFrame = millis();
-  
-  // Play game start fanfare
+  for (int i = 0; i < NUM_PIPES; i++) {
+    pipes[i].x = SCREEN_W + 40 + i * 175;
+    pipes[i].gapY = random(38, GROUND_Y - PIPE_GAP - 36);
+    pipes[i].scored = false;
+  }
+  loadBestScore();
   SoundManager::play(SoundManager::SOUND_GAME_START);
 }
 
-void drawQuit() {
-  spr.fillRect(54, 76, 212, 88, TFT_BLACK);
-  spr.drawRect(52, 74, 216, 92, TFT_YELLOW);
-  spr.setTextColor(TFT_YELLOW, TFT_BLACK);
-  spr.setTextSize(2);
-  spr.setCursor(104, 96);
-  spr.print("QUIT?");
-  spr.setTextColor(TFT_WHITE, TFT_BLACK);
-  spr.setTextSize(1);
-  spr.setCursor(88, 132);
-  spr.print("ENTER quits   B cancels");
+// ===================== RENDERING =====================
+inline void drawCloud(int x, int y) {
+  animSprite.fillCircle(x, y, 10, TFT_WHITE);
+  animSprite.fillCircle(x + 12, y - 3, 12, TFT_WHITE);
+  animSprite.fillCircle(x + 24, y, 9, TFT_WHITE);
+  animSprite.fillRect(x, y, 24, 10, TFT_WHITE);
 }
 
-void returnToMenu() {
-  launcherExit = true;
-  gamePaused = false;
-  pauseScreenDrawn = false;
-  resumeCountdownBoxDrawn = false;
-  resumeCountdownActive = false;
+inline void drawBird(int x, int y, float vy) {
+  // Body
+  animSprite.fillCircle(x, y, 8, TFT_YELLOW);
+  animSprite.drawCircle(x, y, 8, TFT_BLACK);
+  // Belly
+  animSprite.fillCircle(x - 1, y + 3, 4, 0xFFE8);
+  // Wing (flaps up/down)
+  int wingY = (vy < 0) ? (y + 2) : (y - 1);
+  animSprite.fillEllipse(x - 3, wingY, 5, 3, TFT_WHITE);
+  animSprite.drawEllipse(x - 3, wingY, 5, 3, TFT_BLACK);
+  // Eye
+  animSprite.fillCircle(x + 3, y - 3, 3, TFT_WHITE);
+  animSprite.drawCircle(x + 3, y - 3, 3, TFT_BLACK);
+  animSprite.fillRect(x + 4, y - 4, 2, 2, TFT_BLACK);
+  // Beak
+  animSprite.fillTriangle(x + 7, y - 1, x + 13, y + 1, x + 7, y + 4, TFT_ORANGE);
+  animSprite.drawLine(x + 7, y + 1, x + 12, y + 1, TFT_RED);
 }
 
-void drawFrame() {
-  if (needsDraw) {
-    spr.fillSprite(skyColor);
-    needsDraw = false;
-  } else {
-    int clearBirdY = min(prevBirdY, birdY);
-    int clearBirdH = max(prevBirdY + 12, birdY + 12) - clearBirdY;
-    spr.fillRect(birdX - 2, clearBirdY - 2, 20, clearBirdH + 4, skyColor);
+inline void drawPipe(const Pipe& p) {
+  int px = (int)p.x;
+  int topH = p.gapY;
+  int botY = p.gapY + PIPE_GAP;
+  int botH = GROUND_Y - botY;
 
-    int clearPipeX = min(prevPipeX, pipeX);
-    int clearPipeW = max(prevPipeX + 32, pipeX + 32) - clearPipeX;
-    spr.fillRect(clearPipeX - 4, 0, clearPipeW + 8, prevGapY, skyColor);
-    spr.fillRect(clearPipeX - 4, prevGapY + 64, clearPipeW + 8, 240 - (prevGapY + 64), skyColor);
+  // Top pipe
+  if (topH > 0) {
+    animSprite.fillRect(px, 0, PIPE_W, topH, COL_PIPE);
+    animSprite.fillRect(px + 4, 0, 5, topH, COL_PIPE_H);
+    animSprite.drawRect(px, 0, PIPE_W, topH, TFT_BLACK);
+    animSprite.fillRect(px - 3, topH - 12, PIPE_W + 6, 12, COL_PIPE);
+    animSprite.fillRect(px + 1, topH - 11, 5, 10, COL_PIPE_H);
+    animSprite.drawRect(px - 3, topH - 12, PIPE_W + 6, 12, TFT_BLACK);
+  }
+  // Bottom pipe
+  if (botH > 0) {
+    animSprite.fillRect(px, botY, PIPE_W, botH, COL_PIPE);
+    animSprite.fillRect(px + 4, botY, 5, botH, COL_PIPE_H);
+    animSprite.drawRect(px, botY, PIPE_W, botH, TFT_BLACK);
+    animSprite.fillRect(px - 3, botY, PIPE_W + 6, 12, COL_PIPE);
+    animSprite.fillRect(px + 1, botY + 1, 5, 10, COL_PIPE_H);
+    animSprite.drawRect(px - 3, botY, PIPE_W + 6, 12, TFT_BLACK);
+  }
+}
+
+inline void drawBackground() {
+  animSprite.fillSprite(COL_SKY);
+  // Soft clouds
+  for (int i = 0; i < 3; i++) {
+    int cx = ((i * 125 - cloudScroll) % 380 + 380) % 380 - 30;
+    drawCloud(cx, 38 + (i % 2) * 26);
+  }
+  // Ground
+  animSprite.fillRect(0, GROUND_Y, SCREEN_W, 6, COL_GRASS);
+  animSprite.fillRect(0, GROUND_Y + 6, SCREEN_W, SCREEN_H - GROUND_Y - 6, COL_GROUND);
+  animSprite.drawFastHLine(0, GROUND_Y, SCREEN_W, TFT_BLACK);
+  for (int x = -(groundScroll % 16); x < SCREEN_W; x += 16) {
+    animSprite.drawLine(x, GROUND_Y + 1, x + 6, GROUND_Y + 5, 0x1D02);
+  }
+}
+
+inline void drawMenu() {
+  drawBackground();
+  animSprite.setTextColor(TFT_YELLOW, COL_SKY);
+  animSprite.setTextSize(3);
+  animSprite.setCursor(62, 34);
+  animSprite.print("FLAPPY BIRD");
+
+  int bob = (int)(sinf(animTick * 0.14f) * 6.0f);
+  drawBird(160, 92 + bob, (bob < 0) ? -2 : 2);
+
+  animSprite.fillRect(46, 122, 228, 60, TFT_BLACK);
+  animSprite.drawRect(46, 122, 228, 60, TFT_WHITE);
+  animSprite.setTextSize(1);
+  animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+  animSprite.setCursor(62, 132);
+  animSprite.print("A / UP / ENTER : Flap Wings");
+  animSprite.setCursor(62, 148);
+  animSprite.print("START          : Pause / Resume");
+  animSprite.setCursor(62, 164);
+  animSprite.print("B              : Quit");
+
+  animSprite.setTextSize(2);
+  animSprite.setTextColor(TFT_YELLOW, COL_SKY);
+  animSprite.setCursor(74, 192);
+  animSprite.print("PRESS START");
+  animSprite.pushSprite(0, 0);
+}
+
+inline void renderGame() {
+  drawBackground();
+
+  for (int i = 0; i < NUM_PIPES; i++) drawPipe(pipes[i]);
+  drawBird(BIRD_X, (int)birdY, birdV);
+
+  // Score at top center
+  animSprite.setTextSize(3);
+  animSprite.setTextColor(TFT_BLACK);
+  animSprite.setCursor(150, 12);
+  animSprite.print(score);
+  animSprite.setTextColor(TFT_WHITE);
+  animSprite.setCursor(148, 10);
+  animSprite.print(score);
+
+  if (waitingForFlap && !gameOver && !quitConfirm) {
+    animSprite.fillRect(88, 148, 144, 24, TFT_BLACK);
+    animSprite.drawRect(88, 148, 144, 24, TFT_YELLOW);
+    animSprite.setTextSize(1);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setCursor(100, 156);
+    animSprite.print("PRESS A/UP TO FLAP!");
   }
 
-  // Draw Top Pipe
-  spr.fillRect(pipeX, 0, 32, gapY, TFT_GREEN);
-  spr.drawRect(pipeX, 0, 32, gapY, TFT_BLACK);
-  spr.fillRect(pipeX - 2, gapY - 12, 36, 12, TFT_GREEN);
-  spr.drawRect(pipeX - 2, gapY - 12, 36, 12, TFT_BLACK);
-
-  // Draw Bottom Pipe
-  int botY = gapY + 64;
-  spr.fillRect(pipeX, botY, 32, 240 - botY, TFT_GREEN);
-  spr.drawRect(pipeX, botY, 32, 240 - botY, TFT_BLACK);
-  spr.fillRect(pipeX - 2, botY, 36, 12, TFT_GREEN);
-  spr.drawRect(pipeX - 2, botY, 36, 12, TFT_BLACK);
-
-  // Draw Bird (Yellow body, red beak, white eye)
-  spr.fillCircle(birdX + 8, birdY + 6, 6, TFT_YELLOW);
-  spr.drawCircle(birdX + 8, birdY + 6, 6, TFT_BLACK);
-  spr.fillRect(birdX + 11, birdY + 4, 4, 3, TFT_RED); // Beak
-  spr.fillCircle(birdX + 10, birdY + 4, 1, TFT_WHITE); // Eye
-
-  spr.setTextColor(TFT_WHITE, skyColor);
-  spr.setTextSize(2);
-  spr.setCursor(8, 8);
-  spr.print(score);
-}
-
-void drawGameOver() {
-  SD.begin(sdChipSelect);
-  int rank = HighScoreManager::saveScore("flappy", score);
-
-  spr.fillRect(66, 66, 188, 112, TFT_BLACK);
-  spr.drawRect(64, 64, 192, 116, TFT_RED);
-  
-  spr.setTextColor(TFT_RED, TFT_BLACK);
-  spr.setTextSize(2);
-  spr.setCursor(94, 76);
-  spr.print("GAME OVER");
-  
-  spr.setTextColor(TFT_YELLOW, TFT_BLACK);
-  spr.setTextSize(1);
-  spr.setCursor(100, 104);
-  spr.print("SCORE: ");
-  spr.print(score);
-
-  unsigned long highScores[HighScoreManager::MAX_SCORES];
-  int count = HighScoreManager::loadScores("flappy", highScores);
-  if (count > 0) {
-    spr.setCursor(100, 120);
-    spr.setTextColor(TFT_WHITE, TFT_BLACK);
-    spr.print("BEST:  ");
-    spr.print(highScores[0]);
+  if (gamePaused) {
+    animSprite.fillRect(88, 92, 144, 56, TFT_BLACK);
+    animSprite.drawRect(86, 90, 148, 60, TFT_WHITE);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(124, 102);
+    animSprite.print("PAUSED");
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setTextSize(1);
+    animSprite.setCursor(102, 128);
+    animSprite.print("START to Resume");
   }
 
-  if (rank > 0 && rank <= HighScoreManager::MAX_SCORES) {
-    spr.setTextColor(TFT_GREEN, TFT_BLACK);
-    spr.setCursor(100, 136);
-    spr.print("RANK:  #");
-    spr.print(rank);
-    spr.print("!");
+  if (resumeCountdownActive) {
+    animSprite.fillRect(102, 76, 116, 86, TFT_BLACK);
+    animSprite.drawRect(100, 74, 120, 90, TFT_WHITE);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(124, 84);
+    animSprite.print("RESUME");
+    animSprite.setTextSize(4);
+    animSprite.setCursor(148, 114);
+    animSprite.print(resumeCountdownVal);
   }
 
-  spr.setTextColor(TFT_WHITE, TFT_BLACK);
-  spr.setTextSize(1);
-  spr.setCursor(102, 156);
-  spr.print("START again");
-}
+  if (gameOver) {
+    animSprite.fillRect(58, 52, 204, 134, TFT_BLACK);
+    animSprite.drawRect(56, 50, 208, 138, TFT_RED);
+    animSprite.setTextColor(TFT_RED, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(106, 62);
+    animSprite.print("GAME OVER");
 
-void drawPauseOverlay() {
-  spr.fillRect(88, 98, 144, 44, TFT_BLACK);
-  spr.drawRect(86, 96, 148, 48, TFT_WHITE);
-  spr.setTextColor(TFT_WHITE, TFT_BLACK);
-  spr.setTextSize(2);
-  spr.setCursor(104, 112);
-  spr.print("PAUSED");
-  pauseScreenDrawn = true;
-}
-
-void drawResumeCountdown() {
-  int boxW = 132;
-  int boxH = 96;
-  int boxX = (maxX + 1 - boxW) / 2;
-  int boxY = (maxY + 1 - boxH) / 2;
-
-  if (!resumeCountdownBoxDrawn) {
-    spr.fillRect(boxX, boxY, boxW, boxH, TFT_BLACK);
-    spr.drawRect(boxX, boxY, boxW, boxH, TFT_WHITE);
-    spr.setTextColor(TFT_YELLOW, TFT_BLACK);
-    spr.setTextSize(2);
-    spr.setCursor(boxX + 24, boxY + 12);
-    spr.print("RESUME");
-    spr.setTextColor(TFT_WHITE, TFT_BLACK);
-    spr.setTextSize(1);
-    spr.setCursor(boxX + 28, boxY + 74);
-    spr.print("A to resume");
-    resumeCountdownBoxDrawn = true;
-  }
-
-  spr.fillRect(boxX + 42, boxY + 34, 48, 30, TFT_BLACK);
-  spr.setTextColor(TFT_YELLOW, TFT_BLACK);
-  spr.setTextSize(4);
-  spr.setCursor(boxX + 50, boxY + 36);
-  spr.print(resumeCountdownValue);
-}
-
-void startResumeCountdown() {
-  resumeCountdownActive = true;
-  resumeCountdownBoxDrawn = false;
-  resumeCountdownValue = 3;
-  resumeCountdownLastMs = millis();
-  drawResumeCountdown();
-}
-
-bool updateResumeCountdown() {
-  unsigned long now = millis();
-  if (now - resumeCountdownLastMs >= 1000) {
-    resumeCountdownLastMs += 1000;
-    resumeCountdownValue--;
-    if (resumeCountdownValue <= 0) {
-      resumeCountdownActive = false;
-      resumeCountdownBoxDrawn = false;
-      return false;
+    // Medal
+    if (score >= 10) {
+      uint16_t mCol = (score >= 30) ? TFT_YELLOW : (score >= 20) ? TFT_LIGHTGREY : 0xCA00;
+      animSprite.fillCircle(80, 112, 12, mCol);
+      animSprite.drawCircle(80, 112, 12, TFT_WHITE);
     }
-    drawResumeCountdown();
-    SoundManager::play(SoundManager::SOUND_SCORE_TALLY); // Countdown beep
+
+    animSprite.setTextSize(1);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setCursor(106, 94);
+    animSprite.print("SCORE: ");
+    animSprite.print(score);
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setCursor(106, 112);
+    animSprite.print("BEST:  ");
+    animSprite.print(bestScore);
+    if (savedRank > 0 && savedRank <= HighScoreManager::MAX_SCORES) {
+      animSprite.setTextColor(TFT_GREEN, TFT_BLACK);
+      animSprite.setCursor(106, 130);
+      animSprite.print("RANK:  #");
+      animSprite.print(savedRank);
+    }
+    animSprite.setTextColor(TFT_CYAN, TFT_BLACK);
+    animSprite.setCursor(88, 160);
+    animSprite.print("START: Play Again");
   }
-  return true;
-}
-
-void setupGame() {
-  launcherExit = false;
-  tft.init();
-  tft.setRotation(3);
-  spr.setColorDepth(8);
-  spr.createSprite(320, 240);
-  randomSeed(esp_random());
-  for (int i = 0; i < buttonCount; i++) pinMode(buttons[i].pin, INPUT_PULLUP);
-  onMenu = true;
-  needsDraw = true;
-}
-
-void loopGame() {
-  scanButtons();
 
   if (quitConfirm) {
-    if (tapped(B)) {
+    animSprite.fillRect(54, 76, 212, 88, TFT_BLACK);
+    animSprite.drawRect(52, 74, 216, 92, TFT_YELLOW);
+    animSprite.setTextColor(TFT_YELLOW, TFT_BLACK);
+    animSprite.setTextSize(2);
+    animSprite.setCursor(104, 92);
+    animSprite.print("QUIT GAME?");
+    animSprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    animSprite.setTextSize(1);
+    animSprite.setCursor(74, 130);
+    animSprite.print("ENTER: Quit   B: Cancel");
+  }
+
+  animSprite.pushSprite(0, 0);
+}
+
+// ===================== LIFECYCLE =====================
+inline void setupGame() {
+  launcherExit = false;
+  menuTft.setRotation(3);
+  menuTft.fillScreen(TFT_BLACK);
+  onMenu = true;
+  gameOver = false;
+  quitConfirm = false;
+  gamePaused = false;
+  resumeCountdownActive = false;
+  animTick = 0;
+  lastFrameMs = millis();
+  lastDebounceMs = millis();
+  loadBestScore();
+}
+
+inline void loopGame() {
+  scanButtons();
+  unsigned long now = millis();
+
+  if (quitConfirm) {
+    if (tapped(B) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
       quitConfirm = false;
-      needsDraw = true;
       SoundManager::play(SoundManager::SOUND_MENU_BACK);
-    }
-    if (tapped(Enter)) {
+    } else if (tapped(Enter) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
       SoundManager::play(SoundManager::SOUND_MENU_SELECT);
-      returnToMenu();
+      launcherExit = true;
+      updateButtons();
+      return;
     }
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(); }
     updateButtons();
-    delay(10);
+    delay(8);
     return;
   }
 
-  if (tapped(B) && millis() - lastDebounce > debounceMs) {
-    lastDebounce = millis();
+  if (tapped(B) && now - lastDebounceMs > DEBOUNCE_MS) {
+    lastDebounceMs = now;
+    if (onMenu) {
+      SoundManager::play(SoundManager::SOUND_MENU_BACK);
+      launcherExit = true;
+      updateButtons();
+      return;
+    }
     quitConfirm = true;
-    drawQuit();
-    spr.pushSprite(0, 0);
     SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+    renderGame();
     updateButtons();
+    delay(8);
     return;
   }
 
   if (onMenu) {
-    if (needsDraw) {
-      drawMenu();
-      spr.pushSprite(0, 0);
-      needsDraw = false;
-    }
-    if ((tapped(Start) || tapped(Enter)) && millis() - lastDebounce > debounceMs) {
-      lastDebounce = millis();
+    if ((tapped(Start) || tapped(Enter)) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
       onMenu = false;
       resetGame();
     }
-    updateButtons();
-    delay(10);
-    return;
-  }
-
-  if (tapped(A) && millis() - lastDebounce > debounceMs) {
-    lastDebounce = millis();
-    gamePaused = !gamePaused;
-    if (!gamePaused) {
-      pauseScreenDrawn = false;
-      needsDraw = true;
-      startResumeCountdown();
-    } else {
-      drawPauseOverlay();
-      SoundManager::play(SoundManager::SOUND_MENU_BACK);
+    if (now - lastFrameMs >= FRAME_MS) {
+      lastFrameMs = now;
+      animTick++;
+      groundScroll += 2;
+      if (animTick % 2 == 0) cloudScroll++;
+      drawMenu();
     }
-  }
-
-  if (resumeCountdownActive) {
-    if (updateResumeCountdown()) {
-      spr.pushSprite(0, 0);
-      updateButtons();
-      delay(10);
-      return;
-    }
-  }
-
-  if (gamePaused) {
-    if (!pauseScreenDrawn) drawPauseOverlay();
-    spr.pushSprite(0, 0);
     updateButtons();
-    delay(10);
+    delay(8);
     return;
   }
 
   if (gameOver) {
-    if (!endScreenShown) {
-      drawGameOver();       
-      endScreenShown = true;
-      SoundManager::play(SoundManager::SOUND_GAME_OVER);
+    if ((tapped(Start) || tapped(Enter)) && now - lastDebounceMs > DEBOUNCE_MS) {
+      lastDebounceMs = now;
+      resetGame();
     }
-    if (tapped(Start) || tapped(Enter)) resetGame();
-    spr.pushSprite(0, 0);
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(); }
     updateButtons();
-    delay(10);
+    delay(8);
     return;
   }
 
-  if ((tapped(A) || tapped(Up) || tapped(Enter)) && millis() - lastDebounce > 80) {
-    lastDebounce = millis();
-    birdV = -6;
-    SoundManager::play(SoundManager::SOUND_MENU_MOVE); // Flap audio feedback
+  // Pause (START)
+  if (tapped(Start) && now - lastDebounceMs > DEBOUNCE_MS) {
+    lastDebounceMs = now;
+    if (resumeCountdownActive) {
+      resumeCountdownActive = false;
+      gamePaused = true;
+    } else {
+      gamePaused = !gamePaused;
+      if (!gamePaused) {
+        resumeCountdownActive = true;
+        resumeCountdownVal = 3;
+        resumeCountdownMs = now;
+        SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
+      } else {
+        SoundManager::play(SoundManager::SOUND_MENU_BACK);
+      }
+    }
   }
 
-  if (millis() - lastFrame >= frameMs) {
-    lastFrame = millis();
-    birdV++;
-    
-    prevBirdY = birdY;
-    prevPipeX = pipeX;
-    prevGapY = gapY;
-
-    birdY += birdV;
-    pipeX -= 4;
-
-    if (pipeX < -32) {
-      pipeX = 320;
-      gapY = 70 + random(0, 60);
+  if (resumeCountdownActive) {
+    if (now - resumeCountdownMs >= 1000) {
+      resumeCountdownMs = now;
+      resumeCountdownVal--;
+      if (resumeCountdownVal <= 0) resumeCountdownActive = false;
+      else SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
     }
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(); }
+    updateButtons();
+    delay(8);
+    return;
+  }
 
-    // Scoring boundary cross listener
-    if (pipeX == birdX) {
-      score++;
-      SoundManager::play(SoundManager::SOUND_COIN); // Point chime
-    }
+  if (gamePaused) {
+    if (now - lastFrameMs >= FRAME_MS) { lastFrameMs = now; renderGame(); }
+    updateButtons();
+    delay(8);
+    return;
+  }
 
-    // Ceilings and Floor crash conditions
-    if (birdY > 228 || birdY < 0) {
-      gameOver = true;
-      SoundManager::play(SoundManager::SOUND_PLAYER_DEATH); // Splat/Crash effect
-    }
+  // Flap (A, Up, or Enter — zero conflict with Start pause!)
+  if ((tapped(A) || tapped(Up) || tapped(Enter)) && now - lastFlapMs > 70) {
+    lastFlapMs = now;
+    waitingForFlap = false;
+    birdV = -5.8f;
+    SoundManager::play(SoundManager::SOUND_MENU_MOVE);
+  }
 
-    // Box obstacle crash mechanics matching 2D arrays
-    if (birdX + 14 > pipeX && birdX < pipeX + 32) {
-      if (birdY < gapY || birdY + 12 > gapY + 64) {
+  if (now - lastFrameMs >= FRAME_MS) {
+    lastFrameMs = now;
+    animTick++;
+
+    if (waitingForFlap) {
+      birdY = 108.0f + sinf(animTick * 0.14f) * 5.0f;
+      groundScroll += 2;
+    } else {
+      float speed = 3.0f + min(score / 8, 5) * 0.25f;
+      groundScroll += (int)speed;
+      if (animTick % 2 == 0) cloudScroll++;
+
+      birdV += 0.45f;
+      if (birdV > 7.5f) birdV = 7.5f;
+      birdY += birdV;
+
+      auto triggerCrash = [&]() {
         gameOver = true;
-        SoundManager::play(SoundManager::SOUND_PLAYER_HURT); // Impact crash tone
+        savedRank = HighScoreManager::saveScore("flappy", score);
+        loadBestScore();
+        SoundManager::play(SoundManager::SOUND_PLAYER_DEATH);
+      };
+
+      if (birdY + 7 >= GROUND_Y || birdY - 7 < 0) {
+        triggerCrash();
+      }
+
+      for (int i = 0; i < NUM_PIPES && !gameOver; i++) {
+        pipes[i].x -= speed;
+        if (!pipes[i].scored && pipes[i].x + PIPE_W < BIRD_X) {
+          pipes[i].scored = true;
+          score++;
+          if ((unsigned long)score > bestScore) bestScore = score;
+          SoundManager::play(SoundManager::SOUND_COIN);
+        }
+        if (pipes[i].x < -PIPE_W - 6) {
+          float maxX = 0;
+          for (int j = 0; j < NUM_PIPES; j++) if (pipes[j].x > maxX) maxX = pipes[j].x;
+          pipes[i].x = maxX + 175.0f;
+          pipes[i].gapY = random(36, GROUND_Y - PIPE_GAP - 36);
+          pipes[i].scored = false;
+        }
+        // Collision
+        if (BIRD_X + 6 > pipes[i].x && BIRD_X - 6 < pipes[i].x + PIPE_W) {
+          if (birdY - 6 < pipes[i].gapY || birdY + 6 > pipes[i].gapY + PIPE_GAP) {
+            triggerCrash();
+          }
+        }
       }
     }
 
-    drawFrame();
-    spr.pushSprite(0, 0);
+    renderGame();
   }
 
   updateButtons();
-  delay(10);
+  delay(6);
 }
 
 } // namespace FlappyGame
