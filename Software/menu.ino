@@ -108,7 +108,7 @@ const char* gameNames[] = {
   "DINO RUN",
   "DR. MARIO",
   "HIGH SCORES",
-  "CHECK FOR UPDATES"
+  "OTA UPDATES"
 };
 
 const int gameCount = 17; 
@@ -694,6 +694,7 @@ void startSelectedGame() {
       launcherState = OTAUpdateMenu;
       OTAManager::setupOTA(); // Init wifi, keyboard ui
       clearButtonStates();
+      break;
     default:
       break;
   }
