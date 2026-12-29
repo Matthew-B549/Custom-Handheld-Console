@@ -616,7 +616,7 @@ inline void moveCursor(int dir) {
   else if (dir == 3 && cursorCol < gridCols - 1) cursorCol++;
   if (cursorRow != oldR || cursorCol != oldC) {
     dirty = true;
-    SoundManager::play(SoundManager::SOUND_SCORE_TALLY);
+    SoundManager::play(SoundManager::SOUND_MENU_MOVE);
   }
 }
 
@@ -677,6 +677,11 @@ inline void loopGame() {
       lastDebounceMs = now;
       onMenu = false;
       resetGame();
+      renderGame();
+      dirty = false;
+      updateButtons();
+      delay(10);
+      return;
     }
     if (dirty) { renderMenu(); dirty = false; }
     updateButtons();

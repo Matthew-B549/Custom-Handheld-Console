@@ -110,7 +110,7 @@ void soundTaskWorker(void * pvParameters) {
       // CATEGORY 4: USER INTERFACE & MENUS
       // ----------------------------------------------------
       else if (fx == SOUND_MENU_MOVE) {
-        tone(audioPin, 600); vTaskDelay(pdMS_TO_TICKS(25));
+        tone(audioPin, 620); vTaskDelay(pdMS_TO_TICKS(18));
       }
       else if (fx == SOUND_MENU_SELECT) {
         tone(audioPin, 1200); vTaskDelay(pdMS_TO_TICKS(50));
